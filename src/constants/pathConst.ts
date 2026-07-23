@@ -12,6 +12,8 @@ export default {
     logPath: `${basePath}/log/`,
     dataPath: `${basePath}/data/`,
     cachePath: `${basePath}/cache/`,
+    /** WebDAV m4s 对应的本地 DASH MPD 缓存目录 */
+    webdavMpdPath: `${basePath}/cache/webdav_mpd/`,
     musicCachePath: CachesDirectoryPath + "/TrackPlayer",
     imageCachePath: CachesDirectoryPath + "/image_manager_disk_cache",
     localLrcPath: `${basePath}/local_lrc/`,

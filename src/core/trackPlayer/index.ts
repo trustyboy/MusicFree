@@ -7,7 +7,7 @@ import {
 import { MusicRepeatMode } from "@/constants/repeatModeConst";
 import delay from "@/utils/delay";
 import getUrlExt from "@/utils/getUrlExt";
-import { errorLog, trace } from "@/utils/log";
+import { devLog, errorLog, trace } from "@/utils/log";
 import { createMediaIndexMap } from "@/utils/mediaIndexMap";
 import {
     getLocalPath,
@@ -163,6 +163,13 @@ class TrackPlayer extends EventEmitter<{
                 .then(async newSource => {
                     track.url = newSource?.url || track.url;
                     track.headers = newSource?.headers || track.headers;
+                    // WebDAV m4s 会返回 type=dash 与本地 mpd 路径，需一并恢复
+                    if (newSource?.type) {
+                        track.type = newSource.type as any;
+                    }
+                    if (newSource?.contentType) {
+                        (track as any).contentType = newSource.contentType;
+                    }
 
                     if (isSameMediaItem(this.currentMusic, track)) {
                         await this.setTrackSource(track as Track, false);
@@ -562,10 +569,14 @@ class TrackPlayer extends EventEmitter<{
                 }
             }
 
-            // 6. 特殊类型源
+            // 6. 特殊类型源：根据扩展名补齐，WebDAV m4s 可能已自带 type=dash
             if (getUrlExt(source.url) === ".m3u8") {
-                // @ts-ignore
                 source.type = "hls";
+            } else if (
+                getUrlExt(source.url) === ".mpd" ||
+                source.type === "dash"
+            ) {
+                source.type = "dash";
             }
             // 7. 合并结果
             track = this.mergeTrackSource(musicItem, source) as IMusic.IMusicItem;
@@ -574,6 +585,12 @@ class TrackPlayer extends EventEmitter<{
             this.musicHistoryService.addMusic(musicItem);
 
             trace("获取音源成功", track);
+            devLog("info", "play() 设源前", {
+                url: source.url,
+                type: source.type,
+                contentType: source.contentType,
+                ext: getUrlExt(source.url),
+            });
             // 9. 设置音源
             await this.setTrackSource(track as Track);
 
@@ -683,6 +700,15 @@ class TrackPlayer extends EventEmitter<{
             );
             if (!newSource?.url) {
                 throw new Error(PlayFailReason.INVALID_SOURCE);
+            }
+            // 与 play() 保持一致：补齐 hls/dash 类型
+            if (getUrlExt(newSource.url) === ".m3u8") {
+                newSource.type = "hls";
+            } else if (
+                getUrlExt(newSource.url) === ".mpd" ||
+                newSource.type === "dash"
+            ) {
+                newSource.type = "dash";
             }
             if (this.isCurrentMusic(musicItem)) {
                 const playingState = (

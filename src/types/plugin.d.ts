@@ -7,6 +7,13 @@ declare namespace IPlugin {
         userAgent?: string;
         /** 音质 */
         quality?: IMusic.IQualityKey;
+        /**
+         * 播放器媒体类型，透传给 react-native-track-player。
+         * 如 default / dash / hls / smoothstreaming。
+         */
+        type?: string;
+        /** MIME，部分场景帮助原生识别容器 */
+        contentType?: string;
     }
 
     export interface ISearchResult<T extends ICommon.SupportMediaType> {

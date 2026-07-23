@@ -245,12 +245,11 @@ class PluginMethodsWrapper implements IPlugin.IPluginInstanceMethods {
             };
         }
 
-        // 检查 WebDAV 上是否存在
-        const webdavPath = await this.checkWebDAVMusic(musicItem);
-        if (webdavPath) {
-            return {
-                url: webdavPath
-            };
+        // 检查 WebDAV 缓存（优先 mp4 直链，m4s 走本地 MPD + dash）
+        const webdavSource = await this.checkWebDAVMusic(musicItem, quality);
+        if (webdavSource) {
+            devLog("info", "getMediaSource 命中 WebDAV", webdavSource);
+            return webdavSource;
         }
 
         // 3. 替代插件
@@ -351,52 +350,396 @@ class PluginMethodsWrapper implements IPlugin.IPluginInstanceMethods {
         }
     }
 
-    // 检查 WebDAV 上是否存在音乐文件
-    async checkWebDAVMusic(musicItem: IMusic.IMusicItemBase, quality: IMusic.IQualityKey = 'standard'): Promise<string | null> {
+    /**
+     * WebDAV 音乐缓存目录（可后续改为配置项）。
+     */
+    private static readonly webDAVMusicBaseUrl = "https://git.fzwise.com:81/music";
+
+    /**
+     * 清理歌曲标题/歌手中的非法文件名字符。
+     * @param musicItem 音乐条目。
+     * @returns 可用于 WebDAV 与本地 MPD 缓存的基础文件名（不含扩展名）。
+     */
+    private getWebDAVBaseFileName(musicItem: IMusic.IMusicItemBase): string {
+        return `${musicItem.title}-${musicItem.artist}`.replace(
+            /[/|\\?*"<>:]/g,
+            "_",
+        );
+    }
+
+    /**
+     * 构建 WebDAV 上某个媒体文件的编码 URL。
+     * @param baseFileName 已清理的文件名（不含扩展名）。
+     * @param ext 扩展名（不含点）。
+     * @returns 可直接 fetch / 作为 MPD BaseURL 的完整 URL。
+     */
+    private buildWebDAVMediaUrl(baseFileName: string, ext: string): string {
+        const baseUrl = PluginMethodsWrapper.webDAVMusicBaseUrl.replace(
+            /\/$/,
+            "",
+        );
+        return `${baseUrl}/${encodeURIComponent(`${baseFileName}.${ext}`)}`;
+    }
+
+    /**
+     * 读取大端 32 位无符号整数。
+     * @param bytes 字节数组。
+     * @param offset 起始偏移。
+     * @returns 数值。
+     */
+    private readUint32BE(bytes: Uint8Array, offset: number): number {
+        return (
+            ((bytes[offset] << 24) |
+                (bytes[offset + 1] << 16) |
+                (bytes[offset + 2] << 8) |
+                bytes[offset + 3]) >>>
+            0
+        );
+    }
+
+    /**
+     * 解析 ISO BMFF 顶层 box 列表（用于定位 moov / sidx）。
+     * @param bytes 文件前缀字节。
+     * @returns box 列表。
+     */
+    private parseTopLevelBoxes(
+        bytes: Uint8Array,
+    ): Array<{ type: string; offset: number; size: number }> {
+        const boxes: Array<{ type: string; offset: number; size: number }> = [];
+        let offset = 0;
+        while (offset + 8 <= bytes.length) {
+            let size = this.readUint32BE(bytes, offset);
+            const type = String.fromCharCode(
+                bytes[offset + 4],
+                bytes[offset + 5],
+                bytes[offset + 6],
+                bytes[offset + 7],
+            );
+            // size==1 表示 64 位 largesize，这里只处理常规 size
+            if (size === 0) {
+                size = bytes.length - offset;
+            }
+            if (size < 8) {
+                break;
+            }
+            boxes.push({ type, offset, size });
+            offset += size;
+            if (boxes.length > 32) {
+                break;
+            }
+        }
+        return boxes;
+    }
+
+    /**
+     * 从 sidx box 解析媒体时长（秒）。
+     * @param bytes 含 sidx 的缓冲。
+     * @param sidxOffset sidx 起始偏移。
+     * @param sidxSize sidx 大小。
+     * @returns 时长秒数；解析失败返回 null。
+     */
+    private parseSidxDurationSeconds(
+        bytes: Uint8Array,
+        sidxOffset: number,
+        sidxSize: number,
+    ): number | null {
+        try {
+            // FullBox: size(4) + type(4) + version(1) + flags(3)
+            const start = sidxOffset + 8;
+            if (start + 4 > bytes.length) {
+                return null;
+            }
+            const version = bytes[start];
+            let cursor = start + 4; // skip version + flags
+            cursor += 4; // reference_ID
+            if (cursor + 4 > bytes.length) {
+                return null;
+            }
+            const timescale = this.readUint32BE(bytes, cursor);
+            cursor += 4;
+            if (!timescale) {
+                return null;
+            }
+            if (version === 0) {
+                cursor += 8; // earliest_presentation_time + first_offset (32+32)
+            } else {
+                cursor += 16; // 64+64
+            }
+            if (cursor + 4 > bytes.length) {
+                return null;
+            }
+            cursor += 2; // reserved
+            const referenceCount =
+                (bytes[cursor] << 8) | bytes[cursor + 1];
+            cursor += 2;
+
+            let totalDuration = 0;
+            for (let i = 0; i < referenceCount; i++) {
+                if (cursor + 12 > bytes.length || cursor + 12 > sidxOffset + sidxSize) {
+                    break;
+                }
+                cursor += 4; // referenced_size (+ type bit)
+                totalDuration += this.readUint32BE(bytes, cursor);
+                cursor += 8; // duration + SAP fields
+            }
+            if (totalDuration <= 0) {
+                return null;
+            }
+            return totalDuration / timescale;
+        } catch {
+            return null;
+        }
+    }
+
+    /**
+     * 转义 MPD XML 中的特殊字符。
+     * @param value 原始字符串。
+     * @returns 可写入 XML 的文本。
+     */
+    private escapeXml(value: string): string {
+        return value
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&apos;");
+    }
+
+    /**
+     * 将秒数格式化为 MPD 的 PT 时长字符串。
+     * @param seconds 秒。
+     * @returns 如 PT245.5S。
+     */
+    private formatMpdDuration(seconds: number): string {
+        const safe = Number.isFinite(seconds) && seconds > 0 ? seconds : 3600;
+        return `PT${safe.toFixed(3)}S`;
+    }
+
+    /**
+     * 根据 m4s 媒体 URL 与 sidx 区间生成 on-demand DASH MPD 文本。
+     * @param mediaUrl WebDAV 上 m4s 的完整 URL。
+     * @param initEnd Initialization 结束字节（含）。
+     * @param sidxStart sidx 起始字节。
+     * @param sidxEnd sidx 结束字节（含）。
+     * @param durationSeconds 媒体时长。
+     * @returns MPD XML 字符串。
+     */
+    private buildDashMpdXml(
+        mediaUrl: string,
+        initEnd: number,
+        sidxStart: number,
+        sidxEnd: number,
+        durationSeconds: number,
+    ): string {
+        const duration = this.formatMpdDuration(durationSeconds);
+        const baseUrl = this.escapeXml(mediaUrl);
+        return `<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" type="static" mediaPresentationDuration="${duration}" minBufferTime="PT1.500S">
+  <Period id="0" start="PT0S">
+    <AdaptationSet id="0" contentType="audio" mimeType="audio/mp4" segmentAlignment="true">
+      <Representation id="0" bandwidth="128000" codecs="mp4a.40.2" audioSamplingRate="44100">
+        <BaseURL>${baseUrl}</BaseURL>
+        <SegmentBase indexRange="${sidxStart}-${sidxEnd}">
+          <Initialization range="0-${initEnd}"/>
+        </SegmentBase>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>
+`;
+    }
+
+    /**
+     * 确保 WebDAV MPD 缓存目录存在。
+     */
+    private async ensureWebDAVMpdDir(): Promise<void> {
+        const dir = pathConst.webdavMpdPath;
+        if (!(await exists(dir))) {
+            await RNFS.mkdir(dir);
+        }
+    }
+
+    /**
+     * 本地 MPD 缓存路径。
+     * 使用 contentLength 参与命名，远端文件更新后自动失效重生。
+     * @param baseFileName 基础文件名。
+     * @param contentLength HEAD 返回的 Content-Length，未知时用 0。
+     * @returns 绝对路径。
+     */
+    private getWebDAVMpdCachePath(
+        baseFileName: string,
+        contentLength: string,
+    ): string {
+        const safeLen = (contentLength || "0").replace(/[^\d]/g, "") || "0";
+        return `${pathConst.webdavMpdPath}${baseFileName}_${safeLen}.mpd`;
+    }
+
+    /**
+     * 为 WebDAV 上的 m4s 准备可播放的 DASH 源。
+     * 优先复用本地已生成的 MPD，不存在时再 Range 探测并写入缓存。
+     * @param mediaUrl m4s 直链。
+     * @param baseFileName 基础文件名。
+     * @param contentLength 远端 Content-Length。
+     * @returns 播放源；无法生成 MPD 时返回 null。
+     */
+    private async resolveWebDAVM4sSource(
+        mediaUrl: string,
+        baseFileName: string,
+        contentLength: string,
+    ): Promise<IPlugin.IMediaSourceResult | null> {
+        await this.ensureWebDAVMpdDir();
+        const mpdPath = this.getWebDAVMpdCachePath(baseFileName, contentLength);
+
+        if (await exists(mpdPath)) {
+            devLog("info", "WebDAV m4s 命中本地 MPD 缓存", {
+                mpdPath,
+                mediaUrl,
+            });
+            return {
+                url: addFileScheme(mpdPath),
+                type: "dash",
+                contentType: "application/dash+xml",
+            };
+        }
+
+        // 本地无 MPD：读文件头解析 sidx，生成 on-demand MPD
+        devLog("info", "WebDAV m4s 本地无 MPD，开始探测生成", {
+            mediaUrl,
+            mpdPath,
+        });
+        const response = await fetch(mediaUrl, {
+            method: "GET",
+            headers: {
+                Range: "bytes=0-65535",
+            },
+        });
+        if (!(response.ok || response.status === 206)) {
+            devLog("warn", "WebDAV m4s Range 探测失败", {
+                status: response.status,
+                mediaUrl,
+            });
+            return null;
+        }
+        const buffer = await response.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        const boxes = this.parseTopLevelBoxes(bytes);
+        const sidx = boxes.find(box => box.type === "sidx");
+        if (!sidx) {
+            devLog("warn", "WebDAV m4s 未找到 sidx，无法生成 MPD", {
+                mediaUrl,
+                boxes: boxes.map(b => `${b.type}@${b.offset}`),
+            });
+            return null;
+        }
+
+        const initEnd = sidx.offset - 1;
+        const sidxStart = sidx.offset;
+        const sidxEnd = sidx.offset + sidx.size - 1;
+        if (initEnd < 0) {
+            devLog("warn", "WebDAV m4s sidx 位置异常", { sidxStart });
+            return null;
+        }
+
+        const durationSeconds =
+            this.parseSidxDurationSeconds(bytes, sidx.offset, sidx.size) ?? 3600;
+        const mpdXml = this.buildDashMpdXml(
+            mediaUrl,
+            initEnd,
+            sidxStart,
+            sidxEnd,
+            durationSeconds,
+        );
+        await writeFile(mpdPath, mpdXml, "utf8");
+
+        devLog("info", "WebDAV m4s MPD 已生成并缓存", {
+            mpdPath,
+            mediaUrl,
+            initEnd,
+            sidxStart,
+            sidxEnd,
+            durationSeconds,
+        });
+
+        return {
+            url: addFileScheme(mpdPath),
+            type: "dash",
+            contentType: "application/dash+xml",
+        };
+    }
+
+    /**
+     * 检查 WebDAV 上是否存在可播放的音乐缓存。
+     * 策略：
+     * 1. 优先 HEAD `.mp4`（预留给后台 ffmpeg 转好的 progressive 文件，直链播放）；
+     * 2. 再 HEAD `.m4s`：复用/生成本地 MPD，以 type=dash 播放；
+     * 3. 不做「假 mp4」兼容探测。
+     * @param musicItem 待播放音乐。
+     * @param quality 音质（当前仅用于兼容签名）。
+     * @returns 可交给播放器的音源；未命中返回 null。
+     */
+    async checkWebDAVMusic(
+        musicItem: IMusic.IMusicItemBase,
+        quality: IMusic.IQualityKey = "standard",
+    ): Promise<IPlugin.IMediaSourceResult | null> {
         try {
             if (!musicItem) {
                 return null;
             }
 
-            //devLog("info", "musicItem++++++++33:", musicItem);
-            let url = "https://git.fzwise.com:81/music";
-            let source = musicItem.url;
-
-            if (!this.plugin.instance.getMediaSource) {
-                source = musicItem?.qualities?.[quality]?.url ?? musicItem.url;
-            }
-
-            // 使用获取到的URL构建WebDAV路径
-            let ext = source?.match(/.*\/.+\.([^./?#]+)/)?.[1] ?? "m4s";
-            let fileName = `${musicItem.title}-${musicItem.artist}`.replace(/[/|\\?*"<>:]/g, "_");
-
-            let webdavUrl = new URL(url);
-            let webdavPath = `${webdavUrl.toString()}/${fileName}.${ext}`;
-            devLog("info", "WebDav路径:", webdavPath);
-            let response = await fetch(webdavPath, {
-                method: "HEAD",
+            const baseFileName = this.getWebDAVBaseFileName(musicItem);
+            devLog("info", "WebDAV 缓存检查开始", {
+                title: musicItem.title,
+                artist: musicItem.artist,
+                baseFileName,
+                quality,
             });
 
-            if (!response.ok) {
-                if (ext === "mp3") {
-                    ext = "m4s";
-                } else {
-                    ext = "mp3";
-                }
-                webdavPath = `${webdavUrl.toString()}/${fileName}.${ext}`;
-                devLog("info", "WebDav路径:", webdavPath);
-                response = await fetch(webdavPath, {
-                    method: "HEAD",
+            // 1) 优先 mp4：假定为后台处理好的 progressive，直接播
+            const mp4Url = this.buildWebDAVMediaUrl(baseFileName, "mp4");
+            devLog("info", "WebDAV 候选 HEAD", { ext: "mp4", url: mp4Url });
+            const mp4Head = await fetch(mp4Url, { method: "HEAD" });
+            if (mp4Head.ok) {
+                devLog("info", "WebDAV 命中 mp4 直链", {
+                    url: mp4Url,
+                    contentType: mp4Head.headers.get("content-type"),
+                    contentLength: mp4Head.headers.get("content-length"),
                 });
-                if (response.ok) {
-                    return webdavPath;
-                }
+                return {
+                    url: mp4Url,
+                    contentType:
+                        mp4Head.headers.get("content-type") ?? "audio/mp4",
+                };
             }
-            else {
-                return webdavPath;
+
+            // 2) m4s：本地 MPD 缓存或生成后 dash 播放
+            const m4sUrl = this.buildWebDAVMediaUrl(baseFileName, "m4s");
+            devLog("info", "WebDAV 候选 HEAD", { ext: "m4s", url: m4sUrl });
+            const m4sHead = await fetch(m4sUrl, { method: "HEAD" });
+            if (m4sHead.ok) {
+                const contentLength =
+                    m4sHead.headers.get("content-length") ?? "0";
+                devLog("info", "WebDAV 命中 m4s", {
+                    url: m4sUrl,
+                    contentType: m4sHead.headers.get("content-type"),
+                    contentLength,
+                });
+                return await this.resolveWebDAVM4sSource(
+                    m4sUrl,
+                    baseFileName,
+                    contentLength,
+                );
             }
-        } catch (e) {
-            devLog('error', '检查 WebDAV 音乐失败', e);
+
+            devLog("warn", "WebDAV 未命中 mp4/m4s", {
+                baseFileName,
+                mp4Status: mp4Head.status,
+                m4sStatus: m4sHead.status,
+            });
+        } catch (e: any) {
+            devLog("error", "检查 WebDAV 音乐失败", {
+                message: e?.message,
+                stack: e?.stack,
+            });
         }
         return null;
     }
