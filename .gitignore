@@ -86,3 +86,7 @@ scripts/
 .expo
 dist/
 web-build/
+# Python
+__pycache__/
+*.py[cod]
+
