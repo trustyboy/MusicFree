@@ -9,7 +9,8 @@
 ## gf 分支现有定制改动
 当前 `gf` 分支相对 `master` 的主要定制点如下，后续合并上游代码时需要重点关注，并且每次gf分支有新的变动，这边都应该补充：
 
-- WebDAV 缓存优先播放：`src/core/pluginManager/plugin.ts` 在插件解析真实播放源前增加 `checkWebDAVMusic`，按 `标题-歌手` 拼远端文件名。策略：先 HEAD `.mp4`（预留后台 ffmpeg progressive 直链）→ 再 HEAD `.m4s`；m4s 复用/生成本地 DASH MPD（`pathConst.webdavMpdPath`，按 Content-Length 参与缓存键，避免每次重写），以 `type: 'dash'` 交给 RNTP。假 mp4 不做兼容。该逻辑含私有服务地址，后续宜抽配置。
+- WebDAV 缓存优先播放：`src/core/pluginManager/plugin.ts` 在插件解析真实播放源前增加 `checkWebDAVMusic`，按 `标题-歌手` 拼远端文件名。策略：依次 HEAD progressive 常见格式（mp4/mp3/m4a/aac/flac/ogg/opus/wav/…）直链 → 再 HEAD `.m4s`；m4s 复用/生成本地 DASH MPD（`pathConst.webdavMpdPath`，按 Content-Length 参与缓存键），以 `type: 'dash'` 交给 RNTP。假 mp4 不做兼容。该逻辑含私有服务地址，后续宜抽配置。
+- WebDAV 备份 UI：`src/pages/setting/settingTypes/backupSetting.tsx` 隐藏「备份到 WebDAV」上传入口，仅保留 WebDAV 设置与从 WebDAV 恢复。
 - 歌单恢复顺序修复：`src/core/musicSheet/index.ts` 调整 `resumeSheets`，恢复前清空现有歌单，再用递增时间戳写入歌曲，减少恢复后排序错乱。注意该实现改变了原有 `ResumeMode` 的追加、覆盖默认歌单、同名合并语义。
 - 备份文件可读性：`src/core/backup.ts` 将备份 JSON 输出改为 2 空格格式化，便于人工检查和排错。
 - Android 构建适配：`android/build.gradle` 将 `targetSdkVersion` 提升到 34，并统一 Kotlin JVM target 为 17；`android/app/build.gradle` 同步设置 Kotlin 编译目标。

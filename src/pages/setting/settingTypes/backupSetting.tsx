@@ -168,39 +168,6 @@ export default function BackupSetting() {
         }
     }
 
-    async function onBackupToWebdav() {
-        const username = Config.getConfig("webdav.username");
-        const password = Config.getConfig("webdav.password");
-        const url = Config.getConfig("webdav.url");
-        if (!(username && password && url)) {
-            Toast.warn(t("toast.resumePreCheckFailed"));
-            return;
-        }
-        try {
-            const client = createClient(url, {
-                authType: AuthType.Password,
-                username: username,
-                password: password,
-            });
-
-            const raw = Backup.backup();
-            if (!(await client.exists("/MusicFree"))) {
-                await client.createDirectory("/MusicFree");
-            }
-            // 临时文件
-            await client.putFileContents(
-                "/MusicFree/MusicFreeBackup.json",
-                raw,
-                {
-                    overwrite: true,
-                },
-            );
-            Toast.success(t("toast.backupSuccess"));
-        } catch (e: any) {
-            Toast.warn(t("toast.backupFail", { reason: e?.message ?? e }));
-        }
-    }
-
     return (
         <ScrollView style={style.wrapper}>
             <ListItemHeader>{t("sidebar.backupAndResume")}</ListItemHeader>
@@ -250,6 +217,7 @@ export default function BackupSetting() {
             <ListItem withHorizontalPadding onPress={onResumeFromUrl}>
                 <ListItem.Content title={t("backupAndResume.resumeFromUrlDialogTitle")} />
             </ListItem>
+            {/* gf 定制：仅保留 WebDAV 配置与从 WebDAV 恢复，隐藏上传备份入口 */}
             <ListItemHeader>Webdav</ListItemHeader>
             <ListItem
                 withHorizontalPadding
@@ -287,9 +255,6 @@ export default function BackupSetting() {
                     });
                 }}>
                 <ListItem.Content title={t("backupAndResume.webdavSettings")} />
-            </ListItem>
-            <ListItem withHorizontalPadding onPress={onBackupToWebdav}>
-                <ListItem.Content title={t("backupAndResume.backupToWebdav")} />
             </ListItem>
             <ListItem withHorizontalPadding onPress={onResumeFromWebdav}>
                 <ListItem.Content title={t("backupAndResume.resumeFromWebdav")} />

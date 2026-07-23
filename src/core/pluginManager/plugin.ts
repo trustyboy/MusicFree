@@ -668,9 +668,36 @@ class PluginMethodsWrapper implements IPlugin.IPluginInstanceMethods {
     }
 
     /**
+     * progressive 直链扩展名与默认 MIME（Android ExoPlayer 常见可播格式）。
+     * 顺序：后台 ffmpeg 产物 mp4 优先，再按常见下载/本地音源覆盖。
+     * m4s 不在此列，走 DASH MPD 专用路径。
+     */
+    private static readonly webDAVProgressiveCandidates: Array<{
+        ext: string;
+        mime: string;
+    }> = [
+        { ext: "mp4", mime: "audio/mp4" },
+        { ext: "mp3", mime: "audio/mpeg" },
+        { ext: "m4a", mime: "audio/mp4" },
+        { ext: "aac", mime: "audio/aac" },
+        { ext: "flac", mime: "audio/flac" },
+        { ext: "ogg", mime: "audio/ogg" },
+        { ext: "opus", mime: "audio/opus" },
+        { ext: "wav", mime: "audio/wav" },
+        { ext: "wave", mime: "audio/wav" },
+        { ext: "wma", mime: "audio/x-ms-wma" },
+        { ext: "ape", mime: "audio/x-ape" },
+        { ext: "aiff", mime: "audio/aiff" },
+        { ext: "aif", mime: "audio/aiff" },
+        { ext: "webm", mime: "audio/webm" },
+        { ext: "mkv", mime: "audio/x-matroska" },
+        { ext: "caf", mime: "audio/x-caf" },
+    ];
+
+    /**
      * 检查 WebDAV 上是否存在可播放的音乐缓存。
      * 策略：
-     * 1. 优先 HEAD `.mp4`（预留给后台 ffmpeg 转好的 progressive 文件，直链播放）；
+     * 1. 依次 HEAD progressive 常见格式直链（mp4/mp3/m4a/flac/…，不转码、不探测碎片）；
      * 2. 再 HEAD `.m4s`：复用/生成本地 MPD，以 type=dash 播放；
      * 3. 不做「假 mp4」兼容探测。
      * @param musicItem 待播放音乐。
@@ -694,20 +721,55 @@ class PluginMethodsWrapper implements IPlugin.IPluginInstanceMethods {
                 quality,
             });
 
-            // 1) 优先 mp4：假定为后台处理好的 progressive，直接播
-            const mp4Url = this.buildWebDAVMediaUrl(baseFileName, "mp4");
-            devLog("info", "WebDAV 候选 HEAD", { ext: "mp4", url: mp4Url });
-            const mp4Head = await fetch(mp4Url, { method: "HEAD" });
-            if (mp4Head.ok) {
-                devLog("info", "WebDAV 命中 mp4 直链", {
-                    url: mp4Url,
-                    contentType: mp4Head.headers.get("content-type"),
-                    contentLength: mp4Head.headers.get("content-length"),
+            // 1) progressive 直链：常见格式并行 HEAD，再按优先级取第一个命中
+            const progressiveProbeResults = await Promise.all(
+                PluginMethodsWrapper.webDAVProgressiveCandidates.map(
+                    async candidate => {
+                        const url = this.buildWebDAVMediaUrl(
+                            baseFileName,
+                            candidate.ext,
+                        );
+                        try {
+                            const head = await fetch(url, { method: "HEAD" });
+                            return {
+                                candidate,
+                                url,
+                                ok: head.ok,
+                                status: head.status,
+                                contentType: head.headers.get("content-type"),
+                                contentLength: head.headers.get("content-length"),
+                            };
+                        } catch (e: any) {
+                            return {
+                                candidate,
+                                url,
+                                ok: false,
+                                status: 0,
+                                contentType: null as string | null,
+                                contentLength: null as string | null,
+                                error: e?.message,
+                            };
+                        }
+                    },
+                ),
+            );
+            const progressiveStatuses: Record<string, number> = {};
+            for (const item of progressiveProbeResults) {
+                progressiveStatuses[item.candidate.ext] = item.status;
+            }
+            const progressiveHit = progressiveProbeResults.find(item => item.ok);
+            if (progressiveHit) {
+                devLog("info", "WebDAV 命中 progressive 直链", {
+                    ext: progressiveHit.candidate.ext,
+                    url: progressiveHit.url,
+                    contentType: progressiveHit.contentType,
+                    contentLength: progressiveHit.contentLength,
                 });
                 return {
-                    url: mp4Url,
+                    url: progressiveHit.url,
                     contentType:
-                        mp4Head.headers.get("content-type") ?? "audio/mp4",
+                        progressiveHit.contentType ??
+                        progressiveHit.candidate.mime,
                 };
             }
 
@@ -730,9 +792,9 @@ class PluginMethodsWrapper implements IPlugin.IPluginInstanceMethods {
                 );
             }
 
-            devLog("warn", "WebDAV 未命中 mp4/m4s", {
+            devLog("warn", "WebDAV 未命中 progressive/m4s", {
                 baseFileName,
-                mp4Status: mp4Head.status,
+                progressiveStatuses,
                 m4sStatus: m4sHead.status,
             });
         } catch (e: any) {
