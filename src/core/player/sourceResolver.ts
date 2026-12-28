@@ -101,6 +101,25 @@ function detectStreamType(url: string): StreamType {
     return StreamType.Progressive;
 }
 
+/**
+ * 插件 getMediaSource 结果的流类型判定（gf 补丁）：
+ * 优先采信插件返回的 type 提示（hls / dash，大小写不敏感），未提供或未知时回退按 URL 后缀推断。
+ * 用于兼容防盗链 URL 不带 .m3u8 后缀但标了 type: 'hls' 的 0.x 插件。
+ */
+function resolvePluginStreamType(ms: MediaSource, url: string): StreamType {
+    const hint = (ms as MediaSource & { type?: unknown }).type;
+    if (typeof hint === 'string') {
+        const normalized = hint.trim().toLowerCase();
+        if (normalized === 'hls') {
+            return StreamType.Hls;
+        }
+        if (normalized === 'dash') {
+            return StreamType.Dash;
+        }
+    }
+    return detectStreamType(url);
+}
+
 /** 旧插件的 cacheControl → maxAge 映射：cache=永久(-1)、no-store=不缓存(0)、其余(含 no-cache)=默认 */
 function mapLegacyCacheControlToMaxAge(
     cacheControl: 'cache' | 'no-cache' | 'no-store' | undefined,
@@ -454,7 +473,7 @@ export class SourceResolver {
                 return {
                     resolved: {
                         source,
-                        streamType: detectStreamType(source.url),
+                        streamType: resolvePluginStreamType(ms, source.url),
                         quality: ms.quality ?? q,
                         ...pickLoudness(ms),
                     },

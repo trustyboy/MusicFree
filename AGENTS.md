@@ -100,6 +100,7 @@
 
 - `origin/master` 同步上游 `maotoumao/MusicFree`（1.0 / RN 0.88 新架构）；`gf` 在保留上游能力的基础上叠加本仓库定制。定制优先放独立模块并集中少量接入，减少核心文件直接改动。
 - **WebDAV 音乐缓存优先**：独立模块 `src/infra/webdavMusicCache.ts`（先按原始音源扩展名优先级并行 HEAD 常见 progressive 直链，mp4 优先兼容；未命中再 HEAD `.m4s` 并复用/生成本地 MPD 于缓存目录 `webdav_mpd/`）。播放接入点：`src/core/player/sourceResolver.ts` 的 `#select`（插件解析前，`similarOnly` 时跳过）；下载接入点：`src/core/download/transfer/source.ts` 的 `resolveDownloadSource`（仅取 http(s) progressive 直链，本地 MPD 跳过并回退插件直链）。注意含私有服务地址 `WEBDAV_MUSIC_BASE_URL`，后续宜抽配置。新引擎 `detectStreamType` 自动将 `.mpd` 识别为 DASH，无需旧 `type` 字段。
+- **插件流类型 `type` 提示优先**：`src/core/player/sourceResolver.ts` 的插件 `getMediaSource` 分支优先采信插件返回的 `type`（`hls` / `dash`，大小写不敏感），未提供时回退按 URL 后缀 `detectStreamType` 识别，兼容无 `.m3u8` 后缀但带 `type: 'hls'` 的 0.x 插件。
 - **WebDAV 备份 UI**：`src/widgets/overlays/BackupExportPanel.tsx` 隐藏「上传到 WebDAV」入口；保留 WebDAV 连接设置与从 WebDAV 恢复，核心上传方法未删。
 - **备份可读性**：`src/core/backup/serialize.ts` 保留分块流式写出，输出 2 空格缩进（上游测试校验 JSON 语义等价）。
 - **长列表到顶/到底浮钮**：`src/components/ui/MediaList.tsx` 在 `locateCurrent` 开启且条目数 ≥15 时，于定位按钮上方显示到顶/到底圆形浮钮（复用 `LocateCurrentButton` 与 `useLocateCurrent` 的 `recentlyScrolled` / `hideButtons`）；「定位当前曲」浮标为上游内置能力。
