@@ -7,7 +7,7 @@ import pathConst from "@/constants/pathConst";
 import Mp3Util from "@/native/mp3Util";
 import Base64 from "@/utils/base64";
 import delay from "@/utils/delay";
-import { addFileScheme, getFileName, escapeCharacter } from "@/utils/fileUtils";
+import { addFileScheme, getFileName } from "@/utils/fileUtils";
 import { getMediaExtraProperty, patchMediaExtra } from "@/utils/mediaExtra";
 import { getLocalPath, isSameMediaItem, resetMediaItem } from "@/utils/mediaUtils";
 import notImplementedFunction from "@/utils/notImplementedFunction.ts";
@@ -31,8 +31,6 @@ import Network from "../../utils/network";
 import MediaCache from "../mediaCache";
 import _internalPluginMeta from "./meta";
 import { IPluginManager } from "@/types/core/pluginManager";
-import MusicItem from "@/components/mediaItem/musicItem";
-import { getQualityOrder } from "@/utils/qualities";
 
 axios.defaults.timeout = 2000;
 axios.interceptors.response.use((response) => {
@@ -245,11 +243,12 @@ class PluginMethodsWrapper implements IPlugin.IPluginInstanceMethods {
             };
         }
 
-        // 检查 WebDAV 缓存（优先 mp4 直链，m4s 走本地 MPD + dash）
+        // 检查 WebDAV 缓存（优先 progressive 直链，m4s 走本地 MPD + dash）
         const webdavSource = await this.checkWebDAVMusic(musicItem, quality);
         if (webdavSource) {
             devLog("info", "getMediaSource 命中 WebDAV", webdavSource);
             return webdavSource;
+        }
         }
 
         // 3. 替代插件
@@ -350,7 +349,6 @@ class PluginMethodsWrapper implements IPlugin.IPluginInstanceMethods {
         }
     }
 
-    /**
      * WebDAV 音乐缓存目录（可后续改为配置项）。
      */
     private static readonly webDAVMusicBaseUrl = "https://git.fzwise.com:81/music";
@@ -695,13 +693,28 @@ class PluginMethodsWrapper implements IPlugin.IPluginInstanceMethods {
     ];
 
     /**
+     * 根据原始音源扩展名生成 WebDAV 优先候选扩展名（不含 m4s，m4s 固定最后走 DASH）。
+     * 源为 m4s 或未知时 mp4 最优先，与优先使用 mp4 缓存的策略一致。
+     * @param source 原始音源地址，用于推断插件音源的文件扩展名。
+     * @returns 去重后的优先扩展名列表。
+     */
+    private getWebDAVPriorityExts(source?: string): string[] {
+        const sourceExt = source?.match(/.*\/.+\.([^./?#]+)/)?.[1]?.toLowerCase();
+        const preferred =
+            !sourceExt || sourceExt === "m4s"
+                ? ["mp4", "m4a", "mp3"]
+                : [sourceExt, "mp4", "m4a", "mp3"];
+        return Array.from(new Set(preferred));
+    }
+
+    /**
      * 检查 WebDAV 上是否存在可播放的音乐缓存。
      * 策略：
-     * 1. 依次 HEAD progressive 常见格式直链（mp4/mp3/m4a/flac/…，不转码、不探测碎片）；
-     * 2. 再 HEAD `.m4s`：复用/生成本地 MPD，以 type=dash 播放；
+     * 1. 按原始音源扩展名优先 + 常见 progressive 格式并行 HEAD，按优先级取第一个命中；
+     * 2. 未命中 progressive 时再 HEAD .m4s，复用/生成本地 MPD 以 type=dash 播放；
      * 3. 不做「假 mp4」兼容探测。
      * @param musicItem 待播放音乐。
-     * @param quality 音质（当前仅用于兼容签名）。
+     * @param quality 音质，用于推断原始音源地址。
      * @returns 可交给播放器的音源；未命中返回 null。
      */
     async checkWebDAVMusic(
@@ -721,9 +734,22 @@ class PluginMethodsWrapper implements IPlugin.IPluginInstanceMethods {
                 quality,
             });
 
-            // 1) progressive 直链：常见格式并行 HEAD，再按优先级取第一个命中
+            // 推断原始音源地址，用于优先匹配同源格式缓存
+            const sourceUrl = musicItem?.qualities?.[quality]?.url ?? musicItem.url;
+            const priorityExts = this.getWebDAVPriorityExts(sourceUrl);
+            const orderedCandidates = [
+                ...priorityExts.map(ext => {
+                    const found = PluginMethodsWrapper.webDAVProgressiveCandidates.find(c => c.ext === ext);
+                    return found ?? { ext, mime: "audio/mp4" };
+                }),
+                ...PluginMethodsWrapper.webDAVProgressiveCandidates.filter(
+                    c => !priorityExts.includes(c.ext),
+                ),
+            ];
+
+            // 1) progressive 直链：并行 HEAD，按优先级顺序取第一个命中
             const progressiveProbeResults = await Promise.all(
-                PluginMethodsWrapper.webDAVProgressiveCandidates.map(
+                orderedCandidates.map(
                     async candidate => {
                         const url = this.buildWebDAVMediaUrl(
                             baseFileName,
@@ -801,6 +827,10 @@ class PluginMethodsWrapper implements IPlugin.IPluginInstanceMethods {
             devLog("error", "检查 WebDAV 音乐失败", {
                 message: e?.message,
                 stack: e?.stack,
+            });
+            devLog("error", "检查 WebDAV 音乐失败", {
+                message: (e as any)?.message,
+                stack: (e as any)?.stack,
             });
         }
         return null;
@@ -1582,4 +1612,3 @@ const localFilePluginDefine: IPlugin.IPluginDefine = {
 export const localFilePlugin = new Plugin(function () {
     return localFilePluginDefine;
 }, "internal-plugin://local-file-plugin");
-
