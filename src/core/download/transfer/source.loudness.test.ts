@@ -6,6 +6,10 @@ import { resolveDownloadSource } from './source';
 import type { Plugin } from '@/core/plugin';
 import type { MediaSource, MusicItem } from '@/types';
 
+jest.mock('@/infra/webdavMusicCache', () => ({
+    resolveWebdavMusicCache: jest.fn(async () => null),
+}));
+
 const music = { platform: 'demo', id: 'song-1', title: 't' } as MusicItem;
 
 const mkPlugin = (ms: MediaSource): Plugin =>

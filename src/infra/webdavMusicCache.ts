@@ -4,7 +4,7 @@
  * 在插件解析真实播放源之前检查私有 WebDAV 目录中是否已有该曲缓存：
  * 1. progressive 直链：结合原始音源扩展名优先级并行 HEAD 常见格式，按优先级取第一个命中；
  * 2. 未命中 progressive 时 HEAD `.m4s`：复用或生成本地 DASH MPD（按 Content-Length 参与缓存键），
- *    以本地 MPD 文件路径 + StreamType.Dash 交给播放引擎；
+ *    以本地 MPD 文件路径 + DASH 交给播放引擎；
  * 3. 不做「假 mp4」兼容探测；任何异常或超时均返回 null，落回正常插件解析链。
  */
 import {
@@ -13,8 +13,6 @@ import {
     mkdir,
     writeFile,
 } from '@dr.pogodin/react-native-fs';
-
-import { StreamType } from '@/native/audioEngine';
 
 import type { MusicItem, QualityKey } from '@/types';
 
@@ -59,7 +57,7 @@ const PROGRESSIVE_CANDIDATES: ReadonlyArray<{
 /** WebDAV 缓存命中结果：可直接交给播放器的 URL 与流类型 */
 interface WebdavMusicCacheHit {
     url: string;
-    streamType: StreamType;
+    streamType: 'progressive' | 'dash';
 }
 
 /** 带超时的 fetch 封装；超时后中止底层请求 */
@@ -351,7 +349,7 @@ async function resolveWebdavMusicCache(
         if (progressiveHit) {
             return {
                 url: progressiveHit.url,
-                streamType: StreamType.Progressive,
+                streamType: 'progressive',
             };
         }
 
@@ -373,7 +371,7 @@ async function resolveWebdavMusicCache(
             if (mpdPath) {
                 return {
                     url: addFileScheme(mpdPath),
-                    streamType: StreamType.Dash,
+                    streamType: 'dash',
                 };
             }
         }

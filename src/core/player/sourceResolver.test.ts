@@ -14,7 +14,7 @@ import type { NetworkClass } from '@/infra/network';
 import type { MusicItem, QualityKey } from '@/types';
 
 // gf 定制 WebDAV 缓存检查隔离外部服务，避免单测访问私有服务器
-jest.mock('./webdavMusicCache', () => ({
+jest.mock('@/infra/webdavMusicCache', () => ({
     resolveWebdavMusicCache: jest.fn(async () => null),
 }));
 

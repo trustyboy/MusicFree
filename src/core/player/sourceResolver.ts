@@ -4,6 +4,7 @@ import { URL as WhatwgURL } from 'react-native-url-polyfill';
 
 import { getNetworkClass, onNetworkClassChange } from '@/infra/network';
 import { delay, TimeoutError, withTimeout } from '@/infra/timer';
+import { resolveWebdavMusicCache } from '@/infra/webdavMusicCache';
 import { StreamType, type AudioSource } from '@/native/audioEngine';
 import { pickLoudness } from '@/utils/loudness';
 import {
@@ -19,7 +20,6 @@ import {
     sourceCacheKey,
     type ResolvedSource,
 } from './sourceCache';
-import { resolveWebdavMusicCache } from './webdavMusicCache';
 
 import type { IConfig } from '@/core/config';
 import type { IMediaMeta } from '@/core/mediaMeta';
@@ -371,7 +371,10 @@ export class SourceResolver {
                 return {
                     resolved: {
                         source: { url: webdavHit.url },
-                        streamType: webdavHit.streamType,
+                        streamType:
+                            webdavHit.streamType === 'dash'
+                                ? StreamType.Dash
+                                : StreamType.Progressive,
                         quality,
                     },
                 };

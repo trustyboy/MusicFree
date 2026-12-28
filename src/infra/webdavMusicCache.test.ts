@@ -1,6 +1,5 @@
 import { exists, writeFile } from '@dr.pogodin/react-native-fs';
 
-import { StreamType } from '@/native/audioEngine';
 
 import { resolveWebdavMusicCache } from './webdavMusicCache';
 
@@ -12,14 +11,6 @@ jest.mock('@dr.pogodin/react-native-fs', () => ({
     exists: jest.fn(async () => false),
     mkdir: jest.fn(async () => undefined),
     writeFile: jest.fn(async () => undefined),
-}));
-
-jest.mock('@/native/audioEngine', () => ({
-    StreamType: {
-        Progressive: 'progressive',
-        Hls: 'hls',
-        Dash: 'dash',
-    },
 }));
 
 const mockExists = jest.mocked(exists);
@@ -80,7 +71,7 @@ describe('webdavMusicCache 缓存优先解析', () => {
         const hit = await resolveWebdavMusicCache(makeItem(), 'standard');
         expect(hit).toEqual({
             url: 'https://git.fzwise.com:81/music/%E6%AD%8C%E5%90%8D-%E6%AD%8C%E6%89%8B.mp4',
-            streamType: StreamType.Progressive,
+            streamType: 'progressive',
         });
         const urls = (global.fetch as jest.Mock).mock.calls.map(c => String(c[0]));
         expect(urls.some(u => u.endsWith('.m4s'))).toBe(false);
@@ -128,7 +119,7 @@ describe('webdavMusicCache 缓存优先解析', () => {
         }) as typeof fetch;
 
         const hit = await resolveWebdavMusicCache(makeItem(), 'standard');
-        expect(hit?.streamType).toBe(StreamType.Dash);
+        expect(hit?.streamType).toBe('dash');
         expect(hit?.url).toContain('file:///cache/webdav_mpd/');
         expect(hit?.url.endsWith('.mpd')).toBe(true);
         expect(mockWriteFile).toHaveBeenCalledTimes(1);

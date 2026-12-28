@@ -7,6 +7,10 @@ import {
 import type { Plugin } from '@/core/plugin';
 import type { MediaSource, MusicItem, QualityKey } from '@/types';
 
+jest.mock('@/infra/webdavMusicCache', () => ({
+    resolveWebdavMusicCache: jest.fn(async () => null),
+}));
+
 const music = {
     platform: 'demo',
     id: 'song-1',

@@ -9,6 +9,11 @@ import type { ActiveDownloadRecord } from './types';
 import type { ILocalMusic } from '@/core/localMusic';
 import type { MusicItem } from '@/types';
 
+
+// 隔离外部 WebDAV 音乐缓存探测，避免下载调度单测发起真实网络请求
+jest.mock('@/infra/webdavMusicCache', () => ({
+    resolveWebdavMusicCache: jest.fn(async () => null),
+}));
 jest.mock('@/native/downloadEngine', () => ({
     isDownloadEngineSupported: true,
     DownloadConflictStrategy: { Rename: 'rename' },
