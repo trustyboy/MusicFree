@@ -61,6 +61,12 @@ import type { IconName } from '../icons.generated';
  */
 const BUTTON_SIZE = 40;
 
+/** 短列表无需快速跳转。 */
+export const EDGE_NAV_MIN_ITEMS = 15;
+
+/** 叠放步长为一个圆钮加一档间距。 */
+const EDGE_NAV_STEP = BUTTON_SIZE + space.sm;
+
 /** hitSlop 每边补的量：把视觉圆补回 hitTarget 的命中区 */
 const BUTTON_HIT_SLOP = (layout.hitTarget - BUTTON_SIZE) / 2;
 
@@ -148,6 +154,44 @@ export function LocateCurrentButton({
                 </Pressable>
             </View>
         </Animated.View>
+    );
+}
+
+/** 到顶/到底浮钮；默认在底部为「定位当前曲」留一格。 */
+export function EdgeNavigationButtons({
+    visible,
+    onTop,
+    onBottom,
+    rowGutter,
+    bottomOffset = EDGE_NAV_STEP,
+}: {
+    visible: boolean;
+    onTop: () => void;
+    onBottom: () => void;
+    rowGutter: number;
+    /** 最下方浮钮相对默认位置的额外偏移。 */
+    bottomOffset?: number;
+}) {
+    const t = useT();
+    return (
+        <>
+            <LocateCurrentButton
+                visible={visible}
+                onPress={onTop}
+                icon="arrow-up-to-line"
+                a11yLabel={t('mediaList.a11y.toTop')}
+                stackOffset={bottomOffset + EDGE_NAV_STEP}
+                rowGutter={rowGutter}
+            />
+            <LocateCurrentButton
+                visible={visible}
+                onPress={onBottom}
+                icon="arrow-down-to-line"
+                a11yLabel={t('mediaList.a11y.toBottom')}
+                stackOffset={bottomOffset}
+                rowGutter={rowGutter}
+            />
+        </>
     );
 }
 

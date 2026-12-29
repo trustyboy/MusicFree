@@ -14,6 +14,8 @@ import {
     writeFile,
 } from '@dr.pogodin/react-native-fs';
 
+import { TimeoutError, withTimeout } from '@/infra/timer';
+
 import type { MusicItem, QualityKey } from '@/types';
 
 /** WebDAV 音乐缓存根地址（私有服务地址，后续如需可抽入配置） */
@@ -22,36 +24,30 @@ const WEBDAV_MUSIC_BASE_URL = 'https://git.fzwise.com:81/music';
 /** 本地 MPD 缓存目录（应用缓存目录下，系统可回收空间） */
 const WEBDAV_MPD_DIR = `${CachesDirectoryPath}/webdav_mpd`;
 
-/** 单次 HEAD / Range 探测超时（毫秒）：避免 WebDAV 不可达时拖住解析预算 */
+/** 整轮探测共享的时间上限（毫秒），包括直链、M4S 和本地 MPD 准备 */
 const PROBE_TIMEOUT_MS = 5000;
 
 /** m4s 文件头探测读取字节数（需覆盖 moov 与 sidx box） */
 const M4S_HEAD_PROBE_BYTES = 65536;
 
-/**
- * progressive 直链候选格式与默认 MIME。
- * m4s 不在此列，固定走 DASH MPD 专用路径。
- */
-const PROGRESSIVE_CANDIDATES: ReadonlyArray<{
-    ext: string;
-    mime: string;
-}> = [
-    { ext: 'mp4', mime: 'audio/mp4' },
-    { ext: 'mp3', mime: 'audio/mpeg' },
-    { ext: 'm4a', mime: 'audio/mp4' },
-    { ext: 'aac', mime: 'audio/aac' },
-    { ext: 'flac', mime: 'audio/flac' },
-    { ext: 'ogg', mime: 'audio/ogg' },
-    { ext: 'opus', mime: 'audio/opus' },
-    { ext: 'wav', mime: 'audio/wav' },
-    { ext: 'wave', mime: 'audio/wav' },
-    { ext: 'wma', mime: 'audio/x-ms-wma' },
-    { ext: 'ape', mime: 'audio/x-ape' },
-    { ext: 'aiff', mime: 'audio/aiff' },
-    { ext: 'aif', mime: 'audio/aiff' },
-    { ext: 'webm', mime: 'audio/webm' },
-    { ext: 'mkv', mime: 'audio/x-matroska' },
-    { ext: 'caf', mime: 'audio/x-caf' },
+/** 普通直链按优先级排列，m4s 只走 DASH。 */
+const PROGRESSIVE_EXTS = [
+    'mp4',
+    'mp3',
+    'm4a',
+    'aac',
+    'flac',
+    'ogg',
+    'opus',
+    'wav',
+    'wave',
+    'wma',
+    'ape',
+    'aiff',
+    'aif',
+    'webm',
+    'mkv',
+    'caf',
 ];
 
 /** WebDAV 缓存命中结果：可直接交给播放器的 URL 与流类型 */
@@ -60,19 +56,19 @@ interface WebdavMusicCacheHit {
     streamType: 'progressive' | 'dash';
 }
 
-/** 带超时的 fetch 封装；超时后中止底层请求 */
-async function fetchWithTimeout(
-    url: string,
-    init: RequestInit,
-    timeoutMs: number,
-): Promise<Response> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-        return await fetch(url, { ...init, signal: controller.signal });
-    } finally {
-        clearTimeout(timer);
-    }
+type WebdavProbeResult =
+    | WebdavMusicCacheHit['streamType']
+    | 'miss'
+    | 'error'
+    | 'timeout'
+    | 'invalidMpd';
+
+/** 命中缓存的 URL 也能识别来源，避免为播放重试修改持久化格式。 */
+function isWebdavMusicCacheUrl(url: string): boolean {
+    return (
+        url.startsWith(WEBDAV_MUSIC_BASE_URL.replace(/\/+$/, '') + '/') ||
+        url.startsWith(`file://${WEBDAV_MPD_DIR}/`)
+    );
 }
 
 /**
@@ -84,7 +80,7 @@ function getPriorityExts(sourceUrl?: string): string[] {
         ?.match(/.*\/.+\.([^./?#]+)/)?.[1]
         ?.toLowerCase();
     const preferred =
-        !sourceExt || sourceExt === 'm4s'
+        !sourceExt || ['m4s', 'mpd', 'm3u8'].includes(sourceExt)
             ? ['mp4', 'm4a', 'mp3']
             : [sourceExt, 'mp4', 'm4a', 'mp3'];
     return Array.from(new Set(preferred));
@@ -244,7 +240,7 @@ async function prepareM4sLocalMpdPath(
     mediaUrl: string,
     baseFileName: string,
     contentLength: string,
-    timeoutMs: number,
+    signal: AbortSignal,
 ): Promise<string | null> {
     await mkdir(WEBDAV_MPD_DIR);
     const safeLen = (contentLength || '0').replace(/[^\d]/g, '') || '0';
@@ -254,14 +250,11 @@ async function prepareM4sLocalMpdPath(
         return mpdPath;
     }
 
-    const response = await fetchWithTimeout(
-        mediaUrl,
-        {
-            method: 'GET',
-            headers: { Range: `bytes=0-${M4S_HEAD_PROBE_BYTES - 1}` },
-        },
-        timeoutMs,
-    );
+    const response = await fetch(mediaUrl, {
+        method: 'GET',
+        headers: { Range: `bytes=0-${M4S_HEAD_PROBE_BYTES - 1}` },
+        signal,
+    });
     if (!(response.ok || response.status === 206)) {
         return null;
     }
@@ -288,101 +281,87 @@ async function prepareM4sLocalMpdPath(
         sidxEnd,
         durationSeconds,
     );
+    if (signal.aborted) return null;
     await writeFile(mpdPath, mpdXml, 'utf8');
     return mpdPath;
 }
 
-/**
- * 检查 WebDAV 音乐缓存并返回可播音源。
- * @param item 待播放音乐条目
- * @param quality 当前请求音质（用于推断原始音源扩展名优先级）
- * @param budgetMs 本次解析剩余预算（毫秒），用于约束探测超时
- * @returns 命中返回 URL 与流类型；未命中或异常返回 null
- */
+/** 直链并行探测、按优先级取结果。命中后取消剩余请求，下载只查直链。 */
 async function resolveWebdavMusicCache(
     item: MusicItem,
     quality: QualityKey,
-    budgetMs?: number,
+    options: {
+        /** 上层解析剩余时间。 */
+        budgetMs?: number;
+        /** 下载器只接受普通直链。 */
+        progressiveOnly?: boolean;
+        /** 每轮只上报一次固定分类，不传 URL、文件名和异常原文。 */
+        onResult?: (result: WebdavProbeResult, elapsedMs: number) => void;
+    } = {},
 ): Promise<WebdavMusicCacheHit | null> {
-    try {
-        if (!item) {
-            return null;
-        }
-        const timeoutMs = Math.max(
-            500,
-            Math.min(
-                PROBE_TIMEOUT_MS,
-                budgetMs !== undefined ? budgetMs : PROBE_TIMEOUT_MS,
-            ),
-        );
-        const baseFileName = getBaseFileName(item);
-        const sourceUrl = item.qualities?.[quality]?.url ?? item.url;
-        const priorityExts = getPriorityExts(sourceUrl);
+    const startedAt = Date.now();
+    const timeoutMs = Math.min(
+        options.budgetMs ?? PROBE_TIMEOUT_MS,
+        PROBE_TIMEOUT_MS,
+    );
+    if (timeoutMs <= 0) return null;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let bestIndex = Infinity;
+    const best: { hit: WebdavMusicCacheHit | null } = { hit: null };
+    let result: WebdavProbeResult = 'miss';
 
-        const orderedCandidates = [
-            ...priorityExts.map(ext => {
-                const found = PROGRESSIVE_CANDIDATES.find(c => c.ext === ext);
-                return found ?? { ext, mime: 'audio/mp4' };
-            }),
-            ...PROGRESSIVE_CANDIDATES.filter(
-                c => !priorityExts.includes(c.ext),
-            ),
+    async function probe(): Promise<void> {
+        const base = getBaseFileName(item);
+        const url = item.qualities?.[quality]?.url ?? item.url;
+        const extensions = [
+            ...new Set([...getPriorityExts(url), ...PROGRESSIVE_EXTS]),
         ];
-
-        // 1) progressive 直链：并行 HEAD，按候选优先级取第一个命中（避免慢响应乱序抢占）
-        const probeResults = await Promise.all(
-            orderedCandidates.map(async candidate => {
-                const url = buildMediaUrl(baseFileName, candidate.ext);
-                try {
-                    const head = await fetchWithTimeout(
-                        url,
-                        { method: 'HEAD' },
-                        timeoutMs,
-                    );
-                    return { ext: candidate.ext, url, ok: head.ok };
-                } catch {
-                    return { ext: candidate.ext, url, ok: false };
+        const pending = extensions.map(async (ext, index) => {
+            try {
+                const candidate = buildMediaUrl(base, ext);
+                const head = await fetch(candidate, { method: 'HEAD', signal });
+                // 高优先级请求卡住时，超时仍可采用已命中的最佳直链。
+                if (head.ok && index < bestIndex) {
+                    best.hit = { url: candidate, streamType: 'progressive' };
+                    bestIndex = index;
                 }
-            }),
-        );
-        const progressiveHit = probeResults.find(r => r.ok);
-        if (progressiveHit) {
-            return {
-                url: progressiveHit.url,
-                streamType: 'progressive',
-            };
-        }
-
-        // 2) m4s：复用或生成本地 DASH MPD，以 Dash 流类型播放
-        const m4sUrl = buildMediaUrl(baseFileName, 'm4s');
-        const m4sHead = await fetchWithTimeout(
-            m4sUrl,
-            { method: 'HEAD' },
-            timeoutMs,
-        );
-        if (m4sHead.ok) {
-            const contentLength = m4sHead.headers.get('content-length') ?? '0';
-            const mpdPath = await prepareM4sLocalMpdPath(
-                m4sUrl,
-                baseFileName,
-                contentLength,
-                timeoutMs,
-            );
-            if (mpdPath) {
-                return {
-                    url: addFileScheme(mpdPath),
-                    streamType: 'dash',
-                };
+            } catch {
+                if (!signal.aborted) result = 'error';
             }
+        });
+        for (const [index, request] of pending.entries()) {
+            await request;
+            if (bestIndex <= index || signal.aborted) return;
         }
-    } catch (e) {
-        console.warn(
-            '[WebDAV] 检查音乐缓存失败',
-            e instanceof Error ? e.message : e,
+        if (options.progressiveOnly) return;
+
+        const m4s = buildMediaUrl(base, 'm4s');
+        const head = await fetch(m4s, { method: 'HEAD', signal });
+        if (!head.ok || signal.aborted) return;
+        const path = await prepareM4sLocalMpdPath(
+            m4s,
+            base,
+            head.headers.get('content-length') ?? '0',
+            signal,
         );
+        if (path) {
+            best.hit = { url: addFileScheme(path), streamType: 'dash' };
+        } else {
+            result = 'invalidMpd';
+        }
     }
-    return null;
+
+    try {
+        await withTimeout(probe(), timeoutMs);
+    } catch (error) {
+        result = error instanceof TimeoutError ? 'timeout' : 'error';
+    } finally {
+        controller.abort();
+    }
+    options.onResult?.(best.hit?.streamType ?? result, Date.now() - startedAt);
+    return best.hit;
 }
 
-export { resolveWebdavMusicCache };
-export type { WebdavMusicCacheHit };
+export { resolveWebdavMusicCache, isWebdavMusicCacheUrl };
+export type { WebdavMusicCacheHit, WebdavProbeResult };

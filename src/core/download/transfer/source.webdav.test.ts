@@ -1,6 +1,5 @@
 import { resolveWebdavMusicCache } from '@/infra/webdavMusicCache';
 
-
 import { resolveDownloadSource } from './source';
 
 import type { Plugin } from '@/core/plugin';
@@ -56,6 +55,65 @@ describe('下载源 WebDAV 缓存优先', () => {
         );
         expect(result?.url).toBe('https://plugin.example.com/real.m4a');
         expect(getMediaSource).toHaveBeenCalled();
+    });
+
+    it('本地条目缺少文件时不探测 WebDAV', async () => {
+        const getMediaSource = jest.fn(async () => null);
+        const plugin = { methods: { getMediaSource } } as unknown as Plugin;
+        const result = await resolveDownloadSource(
+            plugin,
+            { ...music, platform: '本地' },
+            'standard',
+            'asc',
+        );
+        expect(result).toBeNull();
+        expect(mockWebdav).not.toHaveBeenCalled();
+    });
+
+    it('升级已有高音质文件时跳过 WebDAV，只采用更高档的音源', async () => {
+        const getMediaSource = jest.fn(async () => ({
+            url: 'https://plugin.example.com/super.flac',
+            quality: 'super',
+        }));
+        const plugin = { methods: { getMediaSource } } as unknown as Plugin;
+        const result = await resolveDownloadSource(
+            plugin,
+            music,
+            'super',
+            'asc',
+            'high',
+        );
+        expect(mockWebdav).not.toHaveBeenCalled();
+        expect(result?.resolvedQuality).toBe('super');
+    });
+
+    it('未命中后逐档回退只探测一次 WebDAV，且仅取直链', async () => {
+        mockWebdav.mockResolvedValue(null);
+        const getMediaSource = jest.fn(async () => null);
+        const plugin = { methods: { getMediaSource } } as unknown as Plugin;
+        await resolveDownloadSource(plugin, music, 'super', 'desc');
+        expect(getMediaSource).toHaveBeenCalledTimes(4);
+        expect(mockWebdav).toHaveBeenCalledTimes(1);
+        expect(mockWebdav).toHaveBeenCalledWith(music, 'super', {
+            progressiveOnly: true,
+        });
+    });
+
+    it('首次下载不把音质未知的缓存标成无损', async () => {
+        mockWebdav.mockResolvedValue({
+            url: 'https://cache.example.com/a.mp4',
+            streamType: 'progressive',
+        });
+        const result = await resolveDownloadSource(
+            {} as Plugin,
+            music,
+            'super',
+            'asc',
+        );
+        expect(result).toMatchObject({
+            resolvedQuality: 'standard',
+            webdav: true,
+        });
     });
 
     it('已有更高音质文件（owned）时不拿低音质 WebDAV 覆盖', async () => {

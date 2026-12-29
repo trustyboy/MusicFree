@@ -721,8 +721,9 @@ export class Scheduler {
             this.#markFailed(key, 'sourceUnavailable');
             return true;
         }
-        // 自带直链与插件给的可能不是同一个文件，身份分开，不拿一边的断点接另一边
-        const via = pluginSource ? plugin : embeddedVia(source.url);
+        // WebDAV 和歌曲自带直链都按 URL 隔离断点，换回插件时不能接着写同一份文件。
+        const via =
+            pluginSource && !source.webdav ? plugin : embeddedVia(source.url);
         const contentKey = contentKeyVia(fresh.item, source, via);
         // 音质回退可能让这次解析落到与上次不同的音质，contentKey 随之改变。
         // 旧任务在原生那边还占着容量名额、路径与 `.part`，没人再认领，必须先请原生放手；

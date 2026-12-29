@@ -61,13 +61,8 @@ async function callPluginMethod<R>(
             supportedSearchTypes: ctx.supportedSearchTypes,
         }) ?? args;
     if (__DEV__) {
-        console.warn(
-            '[plugin] calling method:',
-            ctx.platform,
-            method,
-            'with args:',
-            finalArgs,
-        );
+        // 入参可能包含歌曲直链、请求头和插件私有字段。
+        console.warn('[plugin] calling method:', method);
     }
     const raw = (await fn.apply(def, finalArgs)) ?? spec.defaultResult();
     return (

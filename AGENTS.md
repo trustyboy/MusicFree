@@ -99,11 +99,12 @@
 ## gf 分支定制说明（合并上游时重点关注）
 
 - `origin/master` 同步上游 `maotoumao/MusicFree`（1.0 / RN 0.88 新架构）；`gf` 在保留上游能力的基础上叠加本仓库定制。定制优先放独立模块并集中少量接入，减少核心文件直接改动。
-- **WebDAV 音乐缓存优先**：独立模块 `src/infra/webdavMusicCache.ts`（先按原始音源扩展名优先级并行 HEAD 常见 progressive 直链，mp4 优先兼容；未命中再 HEAD `.m4s` 并复用/生成本地 MPD 于缓存目录 `webdav_mpd/`）。播放接入点：`src/core/player/sourceResolver.ts` 的 `#select`（插件解析前，`similarOnly` 时跳过）；下载接入点：`src/core/download/transfer/source.ts` 的 `resolveDownloadSource`（仅取 http(s) progressive 直链，本地 MPD 跳过并回退插件直链）。注意含私有服务地址 `WEBDAV_MUSIC_BASE_URL`，后续宜抽配置。新引擎 `detectStreamType` 自动将 `.mpd` 识别为 DASH，无需旧 `type` 字段。
+- **WebDAV 音乐缓存优先**：`src/infra/webdavMusicCache.ts`（含私有地址 `WEBDAV_MUSIC_BASE_URL`）并行 HEAD 直链，优先原扩展名、mp4；仅播放未命中时再查 `.m4s` 并复用/生成本地 MPD（`webdav_mpd/`），整轮限 5 秒。`src/core/player/sourceResolver.ts` 在插件前探测，本地曲、相似歌和 `slots.ts` 发起的 WebDAV 失败重试跳过。`src/core/download/transfer/source.ts` 首次下载只查一轮直链，音质最多记标准档，升级跳过；`scheduler.ts` 按直链隔离断点。
+- **播放诊断**：`src/core/player/diagnostics.ts` 在「关于 → 错误日志」手动开启，内存保留最近 100 条，关闭清空。只记固定事件、音质、槽号和耗时，禁录 URL、请求参数和异常原文。
 - **插件流类型 `type` 提示优先**：`src/core/player/sourceResolver.ts` 的插件 `getMediaSource` 分支优先采信插件返回的 `type`（`hls` / `dash`，大小写不敏感），未提供时回退按 URL 后缀 `detectStreamType` 识别，兼容无 `.m3u8` 后缀但带 `type: 'hls'` 的 0.x 插件。
 - **WebDAV 备份 UI**：`src/widgets/overlays/BackupExportPanel.tsx` 隐藏「上传到 WebDAV」入口；保留 WebDAV 连接设置与从 WebDAV 恢复，核心上传方法未删。
 - **备份可读性**：`src/core/backup/serialize.ts` 保留分块流式写出，输出 2 空格缩进（上游测试校验 JSON 语义等价）。
-- **长列表到顶/到底浮钮**：`src/components/ui/MediaList.tsx` 在 `locateCurrent` 开启且条目数 ≥15 时，于定位按钮上方显示到顶/到底圆形浮钮（复用 `LocateCurrentButton` 与 `useLocateCurrent` 的 `recentlyScrolled` / `hideButtons`）；「定位当前曲」浮标为上游内置能力。
+- **长列表到顶/到底浮钮**：`src/components/ui/MediaList.tsx`（开启 `locateCurrent`）和 `src/pages/history/index.tsx` 共用 `EdgeNavigationButtons` 与 `useScrollButtonVisibility`，条目数 ≥15 时滚动显示。「定位当前曲」浮标为上游内置能力。
 - **歌单恢复顺序（已被上游取代）**：旧版 `resumeSheets` 的清空 + 递增时间戳补丁未移植；新版 `Playlist.restoreLocalPlaylists` 用 `addedAt + batchRank` 保序并单次原子写盘，已消除旧版异步逐首写入导致乱序的根因，保留上游原生 append/overwrite 语义。
 - **Husky 移除**：`package.json` 不保留 `prepare: husky` 与 `husky` 依赖，删除 `.husky/` 钩子；锁文件统一用 npm 的 `package-lock.json`（不再保留 `yarn.lock`）。
 - **构建与签名**：Android 采用上游 `targetSdk 36`、Kotlin 2.2（已满足旧 targetSdk 34 / JVM 17 定制）；Node 要求 `>=22.22.1`。release 签名读 `android/keystore.properties`（勿提交密码），`android/app/release.jks` 仅作本地材料保留。

@@ -7,7 +7,12 @@
 import { resolveWebdavMusicCache } from '@/infra/webdavMusicCache';
 import { cloneJson } from '@/utils/json';
 import { pickLoudness } from '@/utils/loudness';
-import { isQualityBelow, isQualityKey, QUALITY_KEYS } from '@/utils/media';
+import {
+    isLocalPlatform,
+    isQualityBelow,
+    isQualityKey,
+    QUALITY_KEYS,
+} from '@/utils/media';
 
 import type { DownloadSource } from './types';
 import type { Plugin } from '@/core/plugin';
@@ -52,20 +57,24 @@ export async function resolveDownloadSource(
     if (!snapshot) {
         return null;
     }
+    // WebDAV 文件名不含音质，不能用它升级已有文件。首次下载只探测一次，未知音质最多记为标准档。
+    if (!owned && !isLocalPlatform(snapshot.platform)) {
+        const hit = await resolveWebdavMusicCache(snapshot, target, {
+            progressiveOnly: true,
+        });
+        if (hit?.streamType === 'progressive') {
+            const source = normalizeSource(
+                { url: hit.url },
+                target === 'low' ? 'low' : 'standard',
+            );
+            if (source) {
+                return { ...source, webdav: true };
+            }
+        }
+    }
     for (const quality of getQualityFallbackOrder(target, direction)) {
         if (!isUpgrade(owned, quality)) {
             continue;
-        }
-        // WebDAV 缓存优先（gf 定制）：只采用 http(s) progressive 直链；本地 MPD 等 DASH 地址会被 normalizeSource 排除并继续回退插件
-        const webdavHit = await resolveWebdavMusicCache(snapshot, quality);
-        const webdavSource = webdavHit
-            ? normalizeSource({ url: webdavHit.url }, quality)
-            : null;
-        if (
-            webdavSource &&
-            isUpgrade(owned, webdavSource.resolvedQuality)
-        ) {
-            return webdavSource;
         }
         const ms = await plugin.methods
             .getMediaSource(snapshot, quality)

@@ -6,9 +6,9 @@ import { exists } from '@dr.pogodin/react-native-fs';
 
 import { StreamType } from '@/native/audioEngine';
 
+import { SourceCache } from './sourceCache';
 import { SourceResolver } from './sourceResolver';
 
-import type { SourceCache } from './sourceCache';
 import type { IConfig } from '@/core/config';
 import type { IMediaMeta } from '@/core/mediaMeta';
 import type { IPluginManager, Plugin } from '@/core/plugin';
@@ -19,7 +19,7 @@ jest.mock('@/native/audioEngine', () => ({
 }));
 
 jest.mock('@/infra/storage', () => ({
-    getOrCreateMMKV: () => ({}),
+    getOrCreateMMKV: () => ({ getAllKeys: () => [], remove: jest.fn() }),
     getObject: () => undefined,
     setObject: () => true,
 }));
@@ -78,13 +78,7 @@ function createResolver() {
     const mediaMeta = {
         getLocalFiles: () => [],
     } as unknown as IMediaMeta;
-    const cache = {
-        rememberStreamType: jest.fn(),
-        resolveWith: async (
-            _key: string,
-            factory: () => Promise<{ resolved: unknown } | null>,
-        ) => (await factory())?.resolved ?? null,
-    } as unknown as SourceCache;
+    const cache = new SourceCache();
     const plugins = {
         pickSourcePlugin: () => plugin,
         getAlternative: () => null,
@@ -138,12 +132,57 @@ describe('SourceResolver 集成 WebDAV 缓存优先', () => {
         expect(getMediaSource).not.toHaveBeenCalled();
     });
 
+    it('本地曲文件记录缺失时保留本地插件路径，不探测 WebDAV', async () => {
+        global.fetch = jest.fn();
+        const { resolver, getMediaSource } = createResolver();
+        getMediaSource.mockResolvedValue({ url: 'file:///music/local.mp3' });
+        const item = {
+            ...makeItem(),
+            platform: '本地',
+            url: 'file:///music/local.mp3',
+        };
+        const outcome = await resolver.resolve(item, 'standard');
+        expect(outcome).toMatchObject({
+            ok: true,
+            source: { source: { url: item.url } },
+        });
+        expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('缓存内已记住的 WebDAV 地址也能识别并在失败重试时跳过', async () => {
+        global.fetch = jest.fn(
+            async (url: RequestInfo | URL) =>
+                ({
+                    ok: String(url).endsWith('.mp4'),
+                } as Response),
+        ) as typeof fetch;
+        const { resolver, getMediaSource } = createResolver();
+        await resolver.resolve(makeItem(), 'standard');
+        jest.mocked(global.fetch).mockClear();
+        expect(await resolver.resolve(makeItem(), 'standard')).toMatchObject({
+            webdav: true,
+        });
+        const retry = await resolver.resolve(makeItem(), 'standard', {
+            skipWebdav: true,
+        });
+        expect(retry).toMatchObject({
+            ok: true,
+            source: { source: { url: 'https://plugin.example.com/real.mp3' } },
+        });
+        expect(retry).not.toHaveProperty('webdav');
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(getMediaSource).toHaveBeenCalledTimes(1);
+    });
+
     it('WebDAV 未命中时自动回退插件解析，正常播放链路不受影响', async () => {
-        global.fetch = jest.fn(async () => ({
-            ok: false,
-            status: 404,
-            headers: { get: () => null },
-        } as unknown as Response)) as typeof fetch;
+        global.fetch = jest.fn(
+            async () =>
+                ({
+                    ok: false,
+                    status: 404,
+                    headers: { get: () => null },
+                } as unknown as Response),
+        ) as typeof fetch;
         const { resolver, getMediaSource } = createResolver();
 
         const outcome = await resolver.resolve(makeItem(), 'standard');
@@ -196,6 +235,7 @@ describe('SourceResolver 集成 WebDAV 缓存优先', () => {
         const outcome = await resolver.resolve(makeItem(), 'standard');
         expect(outcome.ok).toBe(true);
         if (outcome.ok) {
+            expect(outcome.webdav).toBe(true);
             expect(outcome.source.streamType).toBe(StreamType.Dash);
             expect(outcome.source.source.url).toContain(
                 'file:///cache/webdav_mpd/',

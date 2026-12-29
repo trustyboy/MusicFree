@@ -13,6 +13,8 @@
 - 支持状态栏歌词自动避开前置摄像头挖孔（#783）
 - 支持在音效设置里调高音量（仅 Android）（#780）
 - 支持调整桌面小部件的背景不透明度（#788）
+- 支持在最近播放里一键跳到顶部或底部
+- 支持在错误日志里开启播放诊断并复制日志
 
 ### 变更
 
@@ -23,10 +25,14 @@
 - 歌曲自带下载地址时，插件取不到地址也能下载
 - 安装插件不再检查适用的 App 版本
 - 调整了桌面小部件的播放键和进度条配色、封面布局和歌词样式（#788）
+- 优化了 WebDAV 音乐缓存的查找速度
+- WebDAV 缓存播放失败时，自动尝试原插件
 
 ### 修复
 
-- 修复批量下载更高音质时，已有歌曲可能被换成更低音质的问题
+- 修复下载更高音质时，已有歌曲可能被换成更低音质的问题
+- 修复切换音源后继续下载可能导致文件损坏的问题
+- 修复本地歌曲文件丢失后仍会查找 WebDAV 缓存的问题
 - 修复暂停时调整均衡器或音效，继续播放后听到的效果和设置不符的问题
 - 修复按住音效参数的滑块不动再松手，数值跳回旧值的问题
 - 修复部分小米手机上输入框文字只显示一半的问题
@@ -56,6 +62,8 @@
 - Status bar lyrics now skip around the front camera cutout (#783)
 - You can now boost the volume in Sound Effects (Android only) (#780)
 - Adjustable background opacity for home screen widgets (#788)
+- Buttons to jump to the top or bottom of Recently Played
+- Optional playback diagnostics you can copy from the error log
 
 ### Changed
 
@@ -66,10 +74,14 @@
 - Songs with their own download link can be downloaded even if the plugin returns none
 - Plugins can be installed regardless of the app version they declare
 - Updated play button and progress bar colors, cover layout and lyric styling in home screen widgets (#788)
+- Faster lookups in the WebDAV music cache
+- Playback automatically retries with the original plugin if a cached WebDAV file fails to play
 
 ### Fixed
 
-- Batch downloads at a higher quality could replace an existing song with a lower-quality file
+- Downloading a higher quality could replace an existing song with a lower-quality file
+- Resuming a download after changing sources could corrupt the file
+- Missing local tracks could trigger a WebDAV cache lookup
 - Playback could resume with the wrong EQ or effects after changes made while paused
 - Effect sliders could jump back to an old value when released after a long press
 - Text in input fields was cut in half on some Xiaomi phones

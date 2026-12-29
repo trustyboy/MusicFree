@@ -117,7 +117,11 @@ function makeController(similarEnabled: boolean, items = [A, B]) {
             resolve,
             similarFallbackEnabled: () => similarEnabled,
         } as unknown as SourceResolver,
-        cache: { getStreamType: () => undefined, invalidate } as never,
+        cache: {
+            getStreamType: () => undefined,
+            forgetStreamType: jest.fn(),
+            invalidate,
+        } as never,
         queue,
         hooks,
     });
@@ -215,6 +219,50 @@ describe('播放出错后的相似歌换源', () => {
         expect(engine.setAudio).toHaveBeenCalledTimes(1);
         expect(hooks.onError).toHaveBeenCalledTimes(1);
     });
+
+    it('原生在拉源前拒绝已记住的 DASH 类型时，重试也跳过 WebDAV', async () => {
+        const { controller, resolve } = makeController(false);
+        await controller.setup();
+        await controller.play(A);
+        await failCurrent('E_UNSUPPORTED');
+        expect(await pullCurrent(resolve)).toMatchObject({
+            skipWebdav: true,
+            similarOnly: undefined,
+        });
+    });
+
+    it.each(['E_DECODE', 'E_SOURCE'])(
+        'WebDAV %s 后优先走原插件，重试一次后停止',
+        async code => {
+            const { controller, hooks, resolve, invalidate } =
+                makeController(false);
+            await controller.setup();
+            await controller.play(A);
+            const cached = {
+                ok: true as const,
+                webdav: true,
+                source: {
+                    source: { url: 'https://cache.example/a.mp4' },
+                    streamType: 'progressive',
+                    quality: 'standard',
+                },
+            };
+            resolve.mockResolvedValueOnce(cached);
+            expect(await pullCurrent(resolve)).toMatchObject({
+                skipWebdav: undefined,
+            });
+            await failCurrent(code);
+            expect(invalidate).toHaveBeenCalledTimes(1);
+            expect(await pullCurrent(resolve)).toMatchObject({
+                skipWebdav: true,
+                similarOnly: undefined,
+            });
+            expect(hooks.onError).not.toHaveBeenCalled();
+            await failCurrent(code);
+            expect(engine.setAudio).toHaveBeenCalledTimes(2);
+            expect(hooks.onError).toHaveBeenCalledTimes(1);
+        },
+    );
 
     it('E_DECODE（地址返回的不是音频）不重试同插件，直接走相似歌', async () => {
         const { controller, hooks, resolve } = makeController(true);

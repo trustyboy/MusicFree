@@ -1,6 +1,6 @@
 import { useNavigation } from '@react-navigation/native';
-import { useCallback, useMemo } from 'react';
-import { StyleSheet } from 'react-native';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import { StyleSheet, View } from 'react-native';
 import Animated, { LinearTransition } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -8,6 +8,12 @@ import { AppBar } from '@/components/layout/AppBar';
 import { PaperPane } from '@/components/layout/PaperPane';
 import { Screen } from '@/components/layout/Screen';
 import { ContentUnavailable } from '@/components/ui/ContentUnavailable';
+import {
+    EDGE_NAV_MIN_ITEMS,
+    EdgeNavigationButtons,
+} from '@/components/ui/locateCurrent/LocateCurrentButton';
+import { useScrollButtonVisibility } from '@/components/ui/locateCurrent/useLocateCurrent';
+import { locateGutterFor } from '@/components/ui/mediaListLayout';
 import { history, useHistory } from '@/core/history';
 import { useHasCurrentMusic } from '@/core/player';
 import { useBackAction } from '@/hooks/useBackAction';
@@ -22,6 +28,8 @@ import { showConfirmDialog } from '@/widgets/overlays/ConfirmDialog';
 import { showMusicItemOptionsPanel } from '@/widgets/overlays/MusicItemOptionsPanel';
 
 import type { MusicItem } from '@/types';
+import type { ComponentRef } from 'react';
+import type { LayoutChangeEvent } from 'react-native';
 
 /** 最近播放页：完整播放历史（newest-first），逐条移除或整体清空；数据与清除归 history core */
 export default function HistoryScreen() {
@@ -31,6 +39,15 @@ export default function HistoryScreen() {
     const insets = useSafeAreaInsets();
     const hasCurrent = useHasCurrentMusic();
     const items = useHistory();
+    const listRef = useRef<ComponentRef<typeof Animated.FlatList>>(null);
+    const jumpingToEnd = useRef<typeof items | null>(null);
+    const showEdgeNav = items.length >= EDGE_NAV_MIN_ITEMS;
+    const { recentlyScrolled, hideButtons, scrollHandlers } =
+        useScrollButtonVisibility(showEdgeNav);
+    const [listWidth, setListWidth] = useState<number | null>(null);
+    const onListLayout = useCallback((event: LayoutChangeEvent) => {
+        setListWidth(event.nativeEvent.layout.width);
+    }, []);
 
     // MusicBar 在场时它承接底部安全区；缺席时列表自让出，避免最后一条落进系统手势区
     const listContentStyle = useMemo(
@@ -44,6 +61,32 @@ export default function HistoryScreen() {
     const contentContainerStyle = column
         ? [baseContentStyle, column]
         : baseContentStyle;
+
+    const stopJumpToEnd = useCallback(() => {
+        jumpingToEnd.current = null;
+    }, []);
+    const onScrollBeginDrag = useCallback(() => {
+        stopJumpToEnd();
+        scrollHandlers.onScrollBeginDrag();
+    }, [stopJumpToEnd, scrollHandlers]);
+    const scrollToTop = useCallback(() => {
+        stopJumpToEnd();
+        listRef.current?.scrollToOffset({ offset: 0, animated: false });
+        hideButtons();
+    }, [stopJumpToEnd, hideButtons]);
+    // 未测量的列表尾部会分批展开；内容变长时继续跳到原生滚动容器的底部。
+    const followListEnd = useCallback(() => {
+        if (jumpingToEnd.current === items) {
+            listRef.current
+                ?.getNativeScrollRef()
+                ?.scrollToEnd({ animated: false });
+        }
+    }, [items]);
+    const scrollToBottom = useCallback(() => {
+        jumpingToEnd.current = items;
+        followListEnd();
+        hideButtons();
+    }, [items, followListEnd, hideButtons]);
 
     // 清空走确认弹窗（danger 确认按钮 + 明确文案），确认前不动历史
     const confirmClear = useCallback(() => {
@@ -130,21 +173,42 @@ export default function HistoryScreen() {
                 }
             />
             <PaperPane width="list">
-                <Animated.FlatList
-                    data={items}
-                    style={styles.list}
-                    keyExtractor={mediaKey}
-                    renderItem={renderItem}
-                    itemLayoutAnimation={LinearTransition}
-                    ListEmptyComponent={
-                        <ContentUnavailable
-                            icon="history"
-                            title={t('history.empty')}
-                            style={styles.empty}
+                <View style={styles.list} onLayout={onListLayout}>
+                    <Animated.FlatList
+                        {...(showEdgeNav ? scrollHandlers : null)}
+                        ref={listRef}
+                        data={items}
+                        onScrollBeginDrag={
+                            showEdgeNav ? onScrollBeginDrag : undefined
+                        }
+                        onContentSizeChange={
+                            showEdgeNav ? followListEnd : undefined
+                        }
+                        onEndReached={showEdgeNav ? stopJumpToEnd : undefined}
+                        onEndReachedThreshold={0}
+                        style={styles.list}
+                        keyExtractor={mediaKey}
+                        renderItem={renderItem}
+                        itemLayoutAnimation={LinearTransition}
+                        ListEmptyComponent={
+                            <ContentUnavailable
+                                icon="history"
+                                title={t('history.empty')}
+                                style={styles.empty}
+                            />
+                        }
+                        contentContainerStyle={contentContainerStyle}
+                    />
+                    {showEdgeNav ? (
+                        <EdgeNavigationButtons
+                            visible={recentlyScrolled}
+                            onTop={scrollToTop}
+                            onBottom={scrollToBottom}
+                            rowGutter={locateGutterFor(column, listWidth)}
+                            bottomOffset={hasCurrent ? 0 : insets.bottom}
                         />
-                    }
-                    contentContainerStyle={contentContainerStyle}
-                />
+                    ) : null}
+                </View>
             </PaperPane>
             <MusicBar />
         </Screen>

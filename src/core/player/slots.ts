@@ -16,6 +16,7 @@ import {
 } from '@/native/audioEngine';
 import { isLocalPlatform, isSameMediaRef, mediaKey } from '@/utils/media';
 
+import { recordPlayback, recordPlaybackError } from './diagnostics';
 import { nativeDisplayFields } from './nativeDisplay';
 import { skipIndexIn, type PlayQueue } from './queue';
 import { sourceCacheKey, type SourceCache } from './sourceCache';
@@ -51,6 +52,8 @@ interface Slot {
     preferredLocalPath?: string;
     /** 本源地址播放出错后的重发：只走相似歌兜底；运行时态，同 preferredLocalPath */
     similarOnly?: boolean;
+    /** 这次交给原生的源来自 WebDAV，解码失败也应回退插件。 */
+    webdav?: boolean;
 }
 
 /** SlotController 回读 Player 态 + 上报状态的回调 */
@@ -102,8 +105,8 @@ export class SlotController {
     #intent: Intent = 'stopped';
     /** 本轮最终失败的歌曲身份；成功出声或用户主动播放操作后清空 */
     readonly #failedTracks = new Set<string>();
-    /** 已按错误码重解析过一次的 cacheKey（防同一坏源反复重试）；onStarted / 用户命令清空 */
-    readonly #retried = new Set<string>();
+    /** 已重试的 cacheKey → 是否绕过 WebDAV；onStarted / 用户命令清空 */
+    readonly #retried = new Map<string, boolean | undefined>();
     /** 作为次曲被流量闸拦下的 load（slotId）；见 #onCellularBlocked */
     readonly #cellularBlockedSlots = new Set<number>();
     /** 预取拉源失败的次曲 load（slotId）：原生切过去会复用这次失败、不再拉源，故切歌换新身份、晋升后的 E_RESOLVE 重拉一次 */
@@ -415,44 +418,37 @@ export class SlotController {
     #resolveSource = async (
         audioItem: AudioItem,
     ): Promise<AudioSource | null> => {
-        if (this.#disposed) {
-            return null;
-        }
         const match = this.#slotBySlotId(audioItem.slotId);
-        if (!match) {
-            return null; // 该 slotId 已不在任何槽 = stale（旧 load）
-        }
-        const outcome = await this.#resolver.resolve(
-            match.slot.item,
-            match.slot.quality,
-            {
-                allowSimilarFallback: true,
-                preferredLocalPath: match.slot.preferredLocalPath,
-                similarOnly: match.slot.similarOnly,
-            },
-        );
+        if (this.#disposed || !match) return null; // 旧 load
+        const { slot, which } = match;
+        const outcome = await this.#resolver.resolve(slot.item, slot.quality, {
+            allowSimilarFallback: true,
+            preferredLocalPath: slot.preferredLocalPath,
+            similarOnly: slot.similarOnly,
+            skipWebdav: this.#retried.get(slot.cacheKey),
+        });
         if (this.#disposed) {
             return null;
         }
         if (!outcome.ok) {
+            recordPlayback(outcome.reason, slot.slotId);
             if (outcome.reason === 'cellularBlocked') {
-                this.#onCellularBlocked(match.slot.slotId);
-            } else if (match.which === 'next') {
-                this.#rememberSlot(
-                    this.#prefetchFailedSlots,
-                    match.slot.slotId,
-                );
+                this.#onCellularBlocked(slot.slotId);
+            } else if (which === 'next') {
+                this.#rememberSlot(this.#prefetchFailedSlots, slot.slotId);
             }
             return null;
         }
-        this.#prefetchFailedSlots.delete(match.slot.slotId);
+        this.#prefetchFailedSlots.delete(slot.slotId);
         const resolved = outcome.source;
         const builtType = audioItem.streamType ?? StreamType.Progressive;
         if (resolved.streamType !== builtType) {
             // 类型不符：主动重发该槽用正确类型重建（新 slotId）；本次(旧 slotId)返 null、其错误按 slotId 自动忽略
-            this.#reissueStreamType(match.which, match.slot.slotId);
+            this.#reissueStreamType(which, slot.slotId);
             return null;
         }
+        slot.webdav = outcome.webdav;
+        if (outcome.webdav) recordPlayback('webdav', slot.slotId);
         // 实际资源与槽的 cacheKey 不精确对应：告诉原生别按 cacheKey 分桶，免得不同文件的字节拼进同一桶
         return resolved.approximate
             ? { ...resolved.source, cacheByKey: false }
@@ -770,13 +766,16 @@ export class SlotController {
             // 类型不支持（如 iOS DASH）：忘记类型（否则 get 命中会回种旧类型），重建按 progressive / local
             this.#cache.forgetStreamType(cacheKey);
         }
+        // iOS 可能在拉源前就拒绝 DASH，此时槽上还没有来源标记。
+        const skipWebdav = code === AudioErrorCode.Unsupported || slot.webdav;
         const retryable =
+            skipWebdav ||
             code === AudioErrorCode.Source ||
-            code === AudioErrorCode.Unsupported ||
             (code === AudioErrorCode.Resolve &&
                 this.#prefetchFailedSlots.delete(slot.slotId));
         if (retryable && !this.#retried.has(cacheKey)) {
-            this.#retried.add(cacheKey);
+            if (skipWebdav) recordPlayback('retryPlugin', slot.slotId);
+            this.#retried.set(cacheKey, skipWebdav);
             this.#cache.invalidate(cacheKey); // 失效源 → 重解析拿新鲜结果
             await this.#reloadCurrent(slot, slot.similarOnly);
             return;
@@ -790,6 +789,7 @@ export class SlotController {
             this.#resolver.similarFallbackEnabled()
         ) {
             this.#cache.invalidate(cacheKey);
+            recordPlayback('similarOnly', slot.slotId);
             await this.#reloadCurrent(slot, true);
             return;
         }
@@ -1131,6 +1131,7 @@ export class SlotController {
         if (!match) {
             return; // 旧 load 的迟到错误 / 已被取代 → 按 slotId 忽略
         }
+        recordPlaybackError(error.code, match.slot.slotId);
         if (match.which === 'next') {
             // 次曲预取失败：只失效其源（best-effort）。真正恢复在它成为 current 时由原生补发的 onError(current) 驱动
             // （契约：失败槽晋升为 current 必发 onError(current)——Android 上媒体项的加载错只在它成为正在播的那一项时才抛出
@@ -1166,6 +1167,7 @@ export class SlotController {
         this.#cancelAutoSkip();
         this.#failedTracks.clear();
         this.#retried.clear();
+        recordPlayback('started', slot.slotId);
         this.#hooks.onPlaybackStarted(slot.item);
     }
 

@@ -238,9 +238,11 @@ export class SourceCache {
             resolved: ResolvedSource;
             maxAge?: number;
         } | null>,
+        /** 本地曲和故障重试也要排除之前缓存的 WebDAV 链接。 */
+        skipUrl?: (url: string) => boolean,
     ): Promise<ResolvedSource | null> {
         const cached = this.get(cacheKey);
-        if (cached) {
+        if (cached && !skipUrl?.(cached.source.url)) {
             return cached;
         }
         const existing = this.#inflight.get(cacheKey);

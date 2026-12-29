@@ -82,17 +82,10 @@ export function useLocateCurrent<T>({
     targetKey: string | null;
 }): LocateCurrentHandle<T> {
     const listRef = useRef<FlashListRef<T> | null>(null);
-    // 不开浮标的列表不该为此挂一个原生无障碍监听（MediaList 是全仓列表的底座）
-    const screenReader = useScreenReaderEnabled(enabled);
+    const { recentlyScrolled, hideButtons, scrollHandlers } =
+        useScrollButtonVisibility(enabled);
     const [targetOffscreen, setTargetOffscreen] = useState(false);
-    const [recentlyScrolled, setRecentlyScrolled] = useState(false);
-    const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const visibleRange = useRef<VisibleRange | null>(null);
-    /** 上一次滚动事件的结论：读屏关掉后据此判断该不该把计时补回来 */
-    const lastEffect = useRef<ReturnType<typeof scrollPhaseEffect> | null>(
-        null,
-    );
-
     const keyIndex = useMemo(
         () => (enabled ? buildKeyIndex(data, keyExtractor) : null),
         [enabled, data, keyExtractor],
@@ -106,16 +99,6 @@ export function useLocateCurrent<T>({
     // 发布给已提交的事件回调（渲染被放弃时两者就对不上了）
     const currentIndexRef = useRef(currentIndex);
 
-    const clearTimer = useCallback(() => {
-        if (timer.current != null) {
-            clearTimeout(timer.current);
-            timer.current = null;
-        }
-    }, []);
-
-    // 卸载时清计时器：停留期内离屏会留一个指向已卸载组件的 setState
-    useEffect(() => clearTimer, [clearTimer]);
-
     // 切歌 / 换数据后目标下标变了：先把下标发布给回调，再用手上的区间立刻重判一次
     // （可视性未必会再上报）。不开浮标时整条跳过，连一次同值 setState 都不发
     useEffect(() => {
@@ -127,53 +110,6 @@ export function useLocateCurrent<T>({
             isTargetOffscreen(currentIndex, visibleRange.current),
         );
     }, [enabled, currentIndex]);
-
-    /**
-     * 起算停留计时；读屏开启时不计时（常驻），见下方 effect
-     */
-    const startDwell = useCallback(() => {
-        clearTimer();
-        if (screenReader) {
-            return;
-        }
-        timer.current = setTimeout(() => {
-            timer.current = null;
-            setRecentlyScrolled(false);
-        }, DWELL_MS);
-    }, [clearTimer, screenReader]);
-
-    /**
-     * 读屏开启时不淡出、常驻：淡出对读屏用户没有意义，反而让按钮从焦点顺序里消失。
-     * 放在 effect 里而不是只在起算时判一次——用户可能在计时进行中才打开 TalkBack，
-     * 那一趟已经排下的计时得撤掉。
-     *
-     * 反方向也要管：**读屏关掉后要把停留计时补回来**，否则「开读屏→关读屏」之后
-     * recentlyScrolled 会永远停在 true、浮标常驻到下一次滚动或点击
-     */
-    useEffect(() => {
-        if (screenReader) {
-            clearTimer();
-            return;
-        }
-        // 读屏关掉：若上一次滚动事件是「停下」、且浮标此刻还亮着，把被撤掉的停留计时补回来
-        // （已经淡出的就别再排一趟——那一趟到点只是把 false 再写一次）
-        if (lastEffect.current?.startDwell === true && recentlyScrolled) {
-            startDwell();
-        }
-    }, [screenReader, clearTimer, startDwell, recentlyScrolled]);
-
-    const onScrollPhase = useCallback(
-        (event: ScrollPhaseEvent) => {
-            const effect = scrollPhaseEffect(event);
-            lastEffect.current = effect;
-            clearTimer();
-            setRecentlyScrolled(effect.recentlyScrolled);
-            if (effect.startDwell) {
-                startDwell();
-            }
-        },
-        [clearTimer, startDwell],
-    );
 
     const onViewableItemsChanged = useCallback(
         ({ viewableItems }: { viewableItems: ViewToken<T>[] }) => {
@@ -201,13 +137,101 @@ export function useLocateCurrent<T>({
             viewPosition: 0.5,
         });
         // 点完就收：已经到了，留着只是挡住刚定位到的那一行
-        clearTimer();
-        setRecentlyScrolled(false);
-    }, [currentIndex, clearTimer]);
+        hideButtons();
+    }, [currentIndex, hideButtons]);
+    return {
+        listRef,
+        visible:
+            enabled && shouldShowLocate({ targetOffscreen, recentlyScrolled }),
+        recentlyScrolled,
+        locate,
+        hideButtons,
+        listProps: {
+            onViewableItemsChanged,
+            viewabilityConfig: VIEWABILITY_CONFIG,
+            ...scrollHandlers,
+        },
+    };
+}
+
+/** 共用滚动浮钮的显隐，只监听拖动和惯性滚动的起止。 */
+export function useScrollButtonVisibility(enabled: boolean) {
+    const screenReader = useScreenReaderEnabled(enabled);
+    const [recentlyScrolled, setRecentlyScrolled] = useState(false);
+    const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    /** 上一次滚动事件的结论：读屏关掉后据此判断该不该把计时补回来 */
+    const lastEffect = useRef<ReturnType<typeof scrollPhaseEffect> | null>(
+        null,
+    );
+
+    const clearTimer = useCallback(() => {
+        if (timer.current != null) {
+            clearTimeout(timer.current);
+            timer.current = null;
+        }
+    }, []);
+
+    // 卸载时清计时器：停留期内离屏会留一个指向已卸载组件的 setState
+    useEffect(() => clearTimer, [clearTimer]);
+
     const hideButtons = useCallback(() => {
         clearTimer();
         setRecentlyScrolled(false);
     }, [clearTimer]);
+
+    useEffect(() => {
+        if (!enabled) {
+            lastEffect.current = null;
+            hideButtons();
+        }
+    }, [enabled, hideButtons]);
+
+    /**
+     * 起算停留计时；读屏开启时不计时（常驻），见下方 effect
+     */
+    const startDwell = useCallback(() => {
+        clearTimer();
+        if (screenReader) {
+            return;
+        }
+        timer.current = setTimeout(() => {
+            timer.current = null;
+            setRecentlyScrolled(false);
+        }, DWELL_MS);
+    }, [clearTimer, screenReader]);
+
+    /**
+     * 读屏开启时不淡出、常驻：淡出对读屏用户没有意义，反而让按钮从焦点顺序里消失。
+     * 放在 effect 里而不是只在起算时判一次——用户可能在计时进行中才打开 TalkBack，
+     * 那一趟已经排下的计时得撤掉。
+     *
+     * 反方向也要管：**读屏关掉后要把停留计时补回来**，否则「开读屏→关读屏」之后
+     * recentlyScrolled 会永远停在 true、浮标常驻到下一次滚动或点击
+     */
+    useEffect(() => {
+        if (!enabled || screenReader) {
+            clearTimer();
+            return;
+        }
+        // 读屏关掉：若上一次滚动事件是「停下」、且浮标此刻还亮着，把被撤掉的停留计时补回来
+        // （已经淡出的就别再排一趟——那一趟到点只是把 false 再写一次）
+        if (lastEffect.current?.startDwell === true && recentlyScrolled) {
+            startDwell();
+        }
+    }, [enabled, screenReader, clearTimer, startDwell, recentlyScrolled]);
+
+    const onScrollPhase = useCallback(
+        (event: ScrollPhaseEvent) => {
+            const effect = scrollPhaseEffect(event);
+            lastEffect.current = effect;
+            clearTimer();
+            setRecentlyScrolled(effect.recentlyScrolled);
+            if (effect.startDwell) {
+                startDwell();
+            }
+        },
+        [clearTimer, startDwell],
+    );
 
     // 按 SCROLL_PHASE_PROPS 生成四个 handler：绑定方向由那张表负责、已被断言钉住
     const scrollHandlers = useMemo(
@@ -222,16 +246,8 @@ export function useLocateCurrent<T>({
     );
 
     return {
-        listRef,
-        visible:
-            enabled && shouldShowLocate({ targetOffscreen, recentlyScrolled }),
         recentlyScrolled: enabled && recentlyScrolled,
-        locate,
         hideButtons,
-        listProps: {
-            onViewableItemsChanged,
-            viewabilityConfig: VIEWABILITY_CONFIG,
-            ...scrollHandlers,
-        },
+        scrollHandlers,
     };
 }

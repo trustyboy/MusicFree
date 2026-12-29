@@ -15,6 +15,8 @@ import { useT } from '@/i18n';
 import { copyText } from '@/infra/clipboard';
 import { showConfirmDialog } from '@/widgets/overlays/ConfirmDialog';
 
+import { PlaybackDiagnostics } from './components/PlaybackDiagnostics';
+
 import type { ErrorRecord, ErrorSource } from '@/core/errorLog';
 import type { TranslationKey } from '@/i18n';
 
@@ -97,69 +99,67 @@ export default function ErrorLogScreen() {
                         : undefined
                 }
             />
-            {records.length === 0 ? (
-                <ContentUnavailable icon="info" title={t('errorLog.empty')} />
-            ) : (
-                <PaperPane width="reading">
-                    <ScrollView
-                        contentContainerStyle={
-                            column ? [styles.list, column] : styles.list
-                        }
-                    >
-                        {records.map(record => (
-                            <View
-                                key={record.id}
-                                style={[
-                                    styles.card,
-                                    {
-                                        backgroundColor: colors.surface,
-                                        borderColor: colors.border,
-                                    },
-                                ]}
+            <PaperPane width="reading">
+                <ScrollView
+                    contentContainerStyle={
+                        column ? [styles.list, column] : styles.list
+                    }
+                >
+                    <PlaybackDiagnostics />
+                    {records.length === 0 ? (
+                        <ContentUnavailable
+                            icon="info"
+                            title={t('errorLog.empty')}
+                        />
+                    ) : null}
+                    {records.map(record => (
+                        <View
+                            key={record.id}
+                            style={[
+                                styles.card,
+                                {
+                                    backgroundColor: colors.surface,
+                                    borderColor: colors.border,
+                                },
+                            ]}
+                        >
+                            <Text size="sm" weight="medium" numberOfLines={3}>
+                                {summaryOf(record)}
+                            </Text>
+                            <Text size="xs" color="textSecondary">
+                                {[
+                                    new Date(record.lastAt).toLocaleString(),
+                                    sourceKeyOf(record.source)
+                                        ? t(sourceKeyOf(record.source)!)
+                                        : record.source,
+                                    record.route,
+                                    record.count > 1
+                                        ? t('errorLog.repeat', {
+                                              count: record.count,
+                                          })
+                                        : undefined,
+                                ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                            </Text>
+                            <Text
+                                size="sm"
+                                color="primary"
+                                onPress={() => copyOne(record)}
                             >
-                                <Text
-                                    size="sm"
-                                    weight="medium"
-                                    numberOfLines={3}
-                                >
-                                    {summaryOf(record)}
-                                </Text>
-                                <Text size="xs" color="textSecondary">
-                                    {[
-                                        new Date(
-                                            record.lastAt,
-                                        ).toLocaleString(),
-                                        sourceKeyOf(record.source)
-                                            ? t(sourceKeyOf(record.source)!)
-                                            : record.source,
-                                        record.route,
-                                        record.count > 1
-                                            ? t('errorLog.repeat', {
-                                                  count: record.count,
-                                              })
-                                            : undefined,
-                                    ]
-                                        .filter(Boolean)
-                                        .join(' · ')}
-                                </Text>
-                                <Text
-                                    size="sm"
-                                    color="primary"
-                                    onPress={() => copyOne(record)}
-                                >
-                                    {t('errorLog.copyOne')}
-                                </Text>
-                            </View>
-                        ))}
-                    </ScrollView>
-                </PaperPane>
-            )}
+                                {t('errorLog.copyOne')}
+                            </Text>
+                        </View>
+                    ))}
+                </ScrollView>
+            </PaperPane>
         </Screen>
     );
 }
 
 const styles = StyleSheet.create({
     list: {
+        flexGrow: 1,
         padding: layout.screenGutter,
         gap: space.sm,
         maxWidth: layout.listContentMaxWidth,

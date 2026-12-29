@@ -1,5 +1,6 @@
 import { getDefaultStore } from 'jotai';
 
+import { resolveWebdavMusicCache } from '@/infra/webdavMusicCache';
 import { downloadEngine } from '@/native/downloadEngine';
 
 import { Download } from '..';
@@ -16,7 +17,6 @@ import type { ActiveDownloadRecord } from './types';
 import type { ILocalMusic } from '@/core/localMusic';
 import type { MusicItem, QualityKey } from '@/types';
 
-
 // 隔离外部 WebDAV 音乐缓存探测，避免下载调度单测发起真实网络请求
 jest.mock('@/infra/webdavMusicCache', () => ({
     resolveWebdavMusicCache: jest.fn(async () => null),
@@ -30,6 +30,7 @@ jest.mock('@/native/downloadEngine', () => ({
         getUnackedCompletions: jest.fn(async () => []),
         getActiveTasks: jest.fn(async () => []),
         ackCompletion: jest.fn(),
+        cancel: jest.fn(async () => undefined),
         start: jest.fn(async () => ({ attemptId: 1, existingBytes: 0 })),
         onBegin: jest.fn(),
         onProgress: jest.fn(),
@@ -290,6 +291,37 @@ describe('入队', () => {
         expect(request.destDir).toBe('/data/download');
         expect(request.conflictStrategy).toBe('rename');
         expect(request.finalName).toBe('t-1 - a');
+    });
+
+    it.each([
+        [true, false],
+        [false, true],
+        [true, true],
+    ])('断点只在同一来源复用：WebDAV 命中 %s → %s', async (first, second) => {
+        const hit = {
+            url: 'https://cache.example/a.mp4',
+            streamType: 'progressive',
+        } as const;
+        jest.mocked(resolveWebdavMusicCache)
+            .mockResolvedValueOnce(first ? hit : null)
+            .mockResolvedValueOnce(second ? hit : null);
+        const download = await started(makeDeps());
+        download.enqueue([itemOf('1')]);
+        await flush();
+        const initial = mockStart.mock.calls[0]![0];
+        emitPaused(initial.taskId, initial.attemptId);
+        await flush();
+        download.resume(itemOf('1'));
+        await flush();
+        const resumed = mockStart.mock.calls[1]![0];
+        expect(initial.stagingKey === resumed.stagingKey).toBe(
+            first === second,
+        );
+        if (first !== second) {
+            expect(downloadEngine.cancel).toHaveBeenCalledWith(initial.taskId);
+        } else {
+            expect(downloadEngine.cancel).not.toHaveBeenCalled();
+        }
     });
 
     /**

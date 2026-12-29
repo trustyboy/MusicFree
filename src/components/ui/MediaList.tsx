@@ -21,7 +21,11 @@ import { space, useColors } from '@/design';
 import { useLayoutClass } from '@/hooks/useLayoutClass';
 import { useT } from '@/i18n';
 
-import { LocateCurrentButton } from './locateCurrent/LocateCurrentButton';
+import {
+    EDGE_NAV_MIN_ITEMS,
+    EdgeNavigationButtons,
+    LocateCurrentButton,
+} from './locateCurrent/LocateCurrentButton';
 import { useLocateCurrent } from './locateCurrent/useLocateCurrent';
 import { locateGutterFor, mediaRowContainerFor } from './mediaListLayout';
 
@@ -268,36 +272,24 @@ export function MediaList<T>({
         <View style={styles.fill} onLayout={onWrapperLayout}>
             {list}
             {showEdgeNav ? (
-                <>
-                    <LocateCurrentButton
-                        visible={locate.recentlyScrolled}
-                        onPress={() => {
-                            locate.listRef.current?.scrollToIndex({
-                                index: 0,
-                                animated: false,
-                            });
-                            locate.hideButtons();
-                        }}
-                        icon="arrow-up-to-line"
-                        a11yLabel={t('mediaList.a11y.toTop')}
-                        stackOffset={EDGE_NAV_STEP * 2}
-                        rowGutter={rowGutter}
-                    />
-                    <LocateCurrentButton
-                        visible={locate.recentlyScrolled}
-                        onPress={() => {
-                            locate.listRef.current?.scrollToIndex({
-                                index: data.length - 1,
-                                animated: false,
-                            });
-                            locate.hideButtons();
-                        }}
-                        icon="arrow-down-to-line"
-                        a11yLabel={t('mediaList.a11y.toBottom')}
-                        stackOffset={EDGE_NAV_STEP}
-                        rowGutter={rowGutter}
-                    />
-                </>
+                <EdgeNavigationButtons
+                    visible={locate.recentlyScrolled}
+                    onTop={() => {
+                        locate.listRef.current?.scrollToIndex({
+                            index: 0,
+                            animated: false,
+                        });
+                        locate.hideButtons();
+                    }}
+                    onBottom={() => {
+                        locate.listRef.current?.scrollToIndex({
+                            index: data.length - 1,
+                            animated: false,
+                        });
+                        locate.hideButtons();
+                    }}
+                    rowGutter={rowGutter}
+                />
             ) : null}
             <LocateCurrentButton
                 visible={locate.visible}
@@ -307,12 +299,6 @@ export function MediaList<T>({
         </View>
     );
 }
-
-/** 开启到顶/到底浮钮的最少条目数：短列表无需快速跳转 */
-const EDGE_NAV_MIN_ITEMS = 15;
-
-/** 圆形浮钮竖排叠放间距（40dp 圆钮 + 8dp 间隔） */
-const EDGE_NAV_STEP = 48;
 
 const styles = StyleSheet.create({
     // 空态占满内容区以便垂直居中

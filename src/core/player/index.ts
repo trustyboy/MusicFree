@@ -904,6 +904,7 @@ export function providePlayer(instance: IPlayer): void {
 }
 
 export { PlaybackState } from '@/native/audioEngine';
+export { setPlaybackDiagnostics, usePlaybackDiagnostics } from './diagnostics';
 export { RepeatMode } from './types';
 export type { AdjacentMusic } from './queue';
 export type {

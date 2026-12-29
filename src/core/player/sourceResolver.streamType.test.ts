@@ -37,6 +37,7 @@ jest.mock('@/infra/timer', () => {
 });
 
 jest.mock('@/infra/webdavMusicCache', () => ({
+    isWebdavMusicCacheUrl: () => false,
     resolveWebdavMusicCache: jest.fn(async () => null),
 }));
 

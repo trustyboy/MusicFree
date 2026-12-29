@@ -11,6 +11,7 @@ import type { MediaSource, MusicItem, QualityKey } from '@/types';
 
 // gf 定制 WebDAV 缓存检查隔离外部服务，避免单测访问私有服务器
 jest.mock('@/infra/webdavMusicCache', () => ({
+    isWebdavMusicCacheUrl: () => false,
     resolveWebdavMusicCache: jest.fn(async () => null),
 }));
 

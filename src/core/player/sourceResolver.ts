@@ -4,7 +4,7 @@ import { URL as WhatwgURL } from 'react-native-url-polyfill';
 
 import { getNetworkClass, onNetworkClassChange } from '@/infra/network';
 import { delay, TimeoutError, withTimeout } from '@/infra/timer';
-import { resolveWebdavMusicCache } from '@/infra/webdavMusicCache';
+import { isWebdavMusicCacheUrl, resolveWebdavMusicCache } from '@/infra/webdavMusicCache';
 import { StreamType, type AudioSource } from '@/native/audioEngine';
 import { pickLoudness } from '@/utils/loudness';
 import {
@@ -15,6 +15,7 @@ import {
     similarSearchTitle,
 } from '@/utils/media';
 
+import { recordPlayback, recordWebdav } from './diagnostics';
 import {
     SourceCache,
     sourceCacheKey,
@@ -219,6 +220,8 @@ export interface ResolveOptions {
     preferredLocalPath?: string;
     /** 本插件给的地址已确认播不了：跳过本插件 / 替代源与内嵌直链，只走相似歌兜底 */
     similarOnly?: boolean;
+    /** 当前槽正在重试，跳过已尝试的 WebDAV 缓存。 */
+    skipWebdav?: boolean;
 }
 
 /**
@@ -230,12 +233,12 @@ export type SourceFailureReason = 'unavailable' | 'cellularBlocked';
 
 /** 音源解析结果：拿到源，或没拿到并给出原因 */
 export type SourceOutcome =
-    | { ok: true; source: ResolvedSource }
+    | { ok: true; source: ResolvedSource; webdav?: true }
     | { ok: false; reason: SourceFailureReason };
 
 /**
  * 音源解析：把一首 MusicItem 解析成可播音源
- * 顺序：本地文件 → 流量闸 → 替代源或本插件按音质回退 → MusicItem 自带内嵌/直链 → 相似歌兜底
+ * 顺序：本地文件 → 流量闸 → WebDAV → 替代源或本插件按音质回退 → MusicItem 自带内嵌/直链 → 相似歌兜底
  * 结果走 SourceCache（TTL 缓存 + in-flight 去重 + streamType 记忆）
  */
 export class SourceResolver {
@@ -300,13 +303,11 @@ export class SourceResolver {
         if (await this.#blockedByCellular(item)) {
             return { ok: false, reason: 'cellularBlocked' };
         }
-        const resolved = await this.#cache.resolveWith(cacheKey, async () => {
-            const candidate = await this.#select(
-                item,
-                quality,
-                opts ?? {},
-                deadline,
-            );
+        const skipWebdav =
+            isLocalPlatform(item.platform) || opts?.skipWebdav || opts?.similarOnly;
+        const select = async () => {
+            const options = { ...opts, skipWebdav };
+            const candidate = await this.#select(item, quality, options, deadline);
             if (
                 candidate &&
                 (candidate.similar || candidate.resolved.quality !== quality)
@@ -317,7 +318,12 @@ export class SourceResolver {
                 };
             }
             return candidate;
-        });
+        };
+        const resolved = await this.#cache.resolveWith(
+            cacheKey,
+            select,
+            skipWebdav ? isWebdavMusicCacheUrl : undefined,
+        );
         if (!resolved) {
             return { ok: false, reason: 'unavailable' };
         }
@@ -325,7 +331,9 @@ export class SourceResolver {
         if (await this.#blockedByCellular(item)) {
             return { ok: false, reason: 'cellularBlocked' };
         }
-        return { ok: true, source: resolved };
+        return isWebdavMusicCacheUrl(resolved.source.url)
+            ? { ok: true, source: resolved, webdav: true }
+            : { ok: true, source: resolved };
     }
 
     /** 设置里是否开启了「播放失败时尝试更换音源」 */
@@ -379,24 +387,15 @@ export class SourceResolver {
         opts: ResolveOptions,
         deadline: number,
     ): Promise<Candidate | null> {
-        // 0. WebDAV 音乐缓存优先（gf 定制）：命中直链或本地 MPD 时直接采用，未命中再进插件解析链
-        if (!opts.similarOnly) {
-            const webdavHit = await resolveWebdavMusicCache(
-                item,
-                quality,
-                deadline - Date.now(),
-            );
-            if (webdavHit) {
-                return {
-                    resolved: {
-                        source: { url: webdavHit.url },
-                        streamType:
-                            webdavHit.streamType === 'dash'
-                                ? StreamType.Dash
-                                : StreamType.Progressive,
-                        quality,
-                    },
-                };
+        if (!opts.skipWebdav) {
+            const hit = await resolveWebdavMusicCache(item, quality, {
+                budgetMs: deadline - Date.now(),
+                onResult: recordWebdav,
+            });
+            if (hit) {
+                const streamType =
+                    hit.streamType === 'dash' ? StreamType.Dash : StreamType.Progressive;
+                return { resolved: { source: { url: hit.url }, streamType, quality } };
             }
         }
         // 1. 有效解析插件：配了替代源（且它能解析）就换成它喂同一 item，否则本插件（parser-swap，对齐 legacy）
@@ -419,10 +418,12 @@ export class SourceResolver {
             ? null
             : this.#tryEmbedded(item, quality);
         if (embedded) {
+            recordPlayback('embedded');
             return embedded;
         }
         // 3. 相似歌兜底：跨启用插件模糊搜索换一首能播的（仅播放 + 配置开启）
         if (
+            !isLocalPlatform(item.platform) &&
             opts.allowSimilarFallback &&
             this.similarFallbackEnabled() &&
             Date.now() < deadline
@@ -461,14 +462,14 @@ export class SourceResolver {
                 deadline,
                 index === 0,
             );
-            if (result.kind === 'timeout') {
-                return null; // 后端卡住：别的档走同一后端，再试只会耗光预算
-            }
-            if (result.kind === 'none' || result.kind === 'error') {
-                continue; // 这一档没有 / 这一档报错：换下一档
+            if (result.kind !== 'source') {
+                recordPlayback(`plugin.${result.kind}`, q);
+                if (result.kind === 'timeout') return null;
+                continue;
             }
             const ms = result.source;
             const source = buildAudioSource(ms);
+            recordPlayback(source ? 'plugin.source' : 'plugin.emptyUrl', q);
             if (source) {
                 return {
                     resolved: {
